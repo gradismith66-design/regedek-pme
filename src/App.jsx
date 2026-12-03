@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './supabase.js'
 import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
 import { isInspectionOnlyRole } from './inspectionAgents.js'
+import './inspection.css'
 import {
   getOfflineSummary,
   purgePrivateOfflineData,
@@ -21,7 +22,6 @@ const localDateTimeInput = value => {
 const normalize = (v) => (v ?? '').toString().trim()
 const supabaseProjectHost = import.meta.env.VITE_SUPABASE_URL?.match(/^https?:\/\/([^/]+)/)?.[1] || 'inconnu'
 const FIRST_ADMIN_EMAIL = 'gradismith66@gmail.com'
-const INSPECTION_APPOINTMENT_STATUSES = ['PLANIFIEE', 'EFFECTUEE', 'REPORTEE', 'ANNULEE']
 const INSPECTION_APPOINTMENT_LABELS = { PLANIFIEE: 'Planifiée', EFFECTUEE: 'Effectuée', REPORTEE: 'Reportée', ANNULEE: 'Annulée' }
 const PHYSICAL_DOCUMENT_STATUSES = ['ATTENDU', 'PRESENTE', 'MANQUANT', 'NON_CONFORME']
 const PHYSICAL_DOCUMENT_LABELS = { ATTENDU: 'Attendu', PRESENTE: 'Présenté', MANQUANT: 'Manquant', NON_CONFORME: 'Non conforme' }
@@ -224,7 +224,7 @@ const toPme = (p) => ({
 })
 const toDocument = d => ({ id: d.id, pmeId: d.pme_id, name: d.document_name, required: d.is_required, status: d.status, path: d.storage_path, filename: d.original_filename, mime: d.mime_type, size: d.file_size, observations: d.observations, rejectionReason: d.rejection_reason, createdAt: d.created_at, updatedAt: d.updated_at })
 const toInspection = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, result: x.result, observations: x.observations, date: x.inspection_date, inspectorId: x.inspector_id, inspectorName: x.inspector_name, createdAt: x.created_at })
-const toAppointment = x => ({ id: x.id, pmeId: x.pme_id, scheduledAt: x.scheduled_at, location: x.location, inspectorId: x.inspector_id, inspectorName: x.inspector_name, instructions: x.instructions, status: x.status, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
+const toAppointment = x => ({ id: x.id, pmeId: x.pme_id, scheduledAt: x.scheduled_at, location: x.location, inspectorId: x.inspector_id, inspectorName: x.inspector_name, instructions: x.instructions, status: x.status, statusReason: x.status_reason || '', statusObservations: x.status_observations || '', createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
 const toInspectionAttachment = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, reportId: x.report_id, path: x.storage_path, fileName: x.file_name, mimeType: x.mime_type, fileSize: x.file_size, uploadedBy: x.uploaded_by, uploadedAt: x.uploaded_at, isActive: x.is_active })
 const toPhysicalInspectionDocument = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, name: x.document_name, expected: x.is_expected, status: x.status, observations: x.observations, checkedAt: x.checked_at, checkedBy: x.checked_by, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
 const toHistory = h => ({ ...h, actor: h.actor_id })
@@ -670,6 +670,8 @@ export default function App() {
         return
       }
       if (nextRole === 'inspecteur' && !isTerrainRoute) {
+        const { error: dueInspectionsError } = await supabase.rpc('activate_due_assigned_inspections')
+        if (dueInspectionsError) throw dueInspectionsError
         const [
           assignedPmesResult,
           statsResult,
@@ -851,6 +853,8 @@ export default function App() {
   ].some(hasPermission)
   const canCreateInspection = permissionsVerified && networkAvailable && hasPermission('inspection.create')
   const canReadInspections = permissionsVerified && networkAvailable && hasPermission('inspection.read')
+  const canManageAssignedAppointments = permissionsVerified && networkAvailable
+    && role === 'inspecteur' && canReadInspections && canCreateInspection
   const inspectionOnlyRole = isInspectionOnlyRole(role)
   const activeTab = tab
   const canScheduleInspections = permissionsVerified && networkAvailable && hasPermission('inspection.schedule')
@@ -871,6 +875,27 @@ export default function App() {
     && hasPermission('purchase.read')
     && (role === 'agent' || canManageStaff)
   const reportError = (error) => setNotice(`Opération impossible : ${error.message}`)
+
+  useEffect(() => {
+    if (!canManageAssignedAppointments || tab !== 'inspections') return
+    let active = true
+    const activateDueAppointments = async () => {
+      const { data, error } = await supabase.rpc('activate_due_assigned_inspections')
+      if (error) throw error
+      if (Number(data) < 1 || !active) return
+      const [appointmentRows, historyRows] = await Promise.all([
+        fetchAll('pme_inspection_appointments', 'scheduled_at'),
+        fetchAll('pme_inspection_appointment_history', 'created_at', false),
+      ])
+      if (!active) return
+      setInspectionAppointments(appointmentRows.map(toAppointment))
+      setInspectionAppointmentHistory(historyRows)
+    }
+    const timer = window.setInterval(() => {
+      activateDueAppointments().catch(reportError)
+    }, 60_000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [canManageAssignedAppointments, tab])
 
   useEffect(() => {
     const refreshToday = () => {
@@ -1363,7 +1388,50 @@ export default function App() {
       inspector_name: report.inspectorName.trim(),
     }).select().single()
     if (error) { reportError(error); return false }
-    setInspections(current => [toInspection(data), ...current]); setNotice('Résultat d’inspection enregistré dans l’historique.'); return data
+    setInspections(current => [toInspection(data), ...current])
+    if (report.appointmentId) {
+      setInspectionAppointments(current => current.map(item => item.id === report.appointmentId
+        ? { ...item, status: 'EFFECTUEE', statusReason: 'Compte rendu d’inspection enregistré.' }
+        : item))
+      try {
+        const history = await fetchAll('pme_inspection_appointment_history', 'created_at', false)
+        setInspectionAppointmentHistory(history)
+      } catch (historyError) {
+        setNotice(`Compte rendu enregistré et inspection marquée effectuée. Historique non actualisé : ${historyError.message}`)
+        return data
+      }
+    }
+    setNotice('Compte rendu enregistré. Inspection marquée effectuée et historique conservé.')
+    return data
+  }
+  const updateAssignedInspectionAppointment = async (appointmentId, status, scheduledAt, reason, observations) => {
+    if (!canManageAssignedAppointments) return false
+    const { data, error } = await supabase.rpc('update_assigned_inspection_appointment', {
+      p_appointment_id: appointmentId,
+      p_status: status,
+      p_scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
+      p_reason: reason.trim(),
+      p_observations: observations.trim(),
+    })
+    if (error) { reportError(error); return false }
+    const savedRow = Array.isArray(data) ? data[0] : data
+    if (!savedRow) {
+      reportError(new Error('Le serveur n’a retourné aucun rendez-vous après la mise à jour.'))
+      return false
+    }
+    const saved = toAppointment(savedRow)
+    setInspectionAppointments(current => current.map(item => item.id === saved.id ? saved : item))
+    try {
+      const history = await fetchAll('pme_inspection_appointment_history', 'created_at', false)
+      setInspectionAppointmentHistory(history)
+    } catch (historyError) {
+      setNotice(`Statut enregistré. Historique non actualisé : ${historyError.message}`)
+      return true
+    }
+    setNotice(status === 'REPORTEE'
+      ? 'Inspection reportée et historique mis à jour.'
+      : 'Inspection annulée et historique mis à jour.')
+    return true
   }
   const saveInspectionAppointment = async appointment => {
     if (!canAccessInspections || (!appointment.id && !canScheduleInspections) || (appointment.id && !canUpdateInspections)) return false
@@ -1714,11 +1782,13 @@ export default function App() {
     attachments={inspectionAttachments}
     attachmentHistory={inspectionAttachmentHistory}
     canCreateInspection={canCreateInspection}
+    canManageAssignedAppointments={canManageAssignedAppointments}
     canManageAttachments={canManageInspectionAttachments}
     canRemoveAttachments={canRemoveInspectionAttachments}
     notice={notice}
     onSignOut={signOut}
     onSaveReport={saveInspection}
+    onAssignedStatusChange={updateAssignedInspectionAppointment}
     onUpload={uploadInspectionAttachments}
     onOpen={openInspectionAttachment}
     onDownload={downloadInspectionAttachment}
@@ -2143,6 +2213,7 @@ export default function App() {
         canSchedule={canScheduleInspections}
         canUpdate={canUpdateInspections}
         canCreateInspection={canCreateInspection}
+        canManageAssignedAppointments={canManageAssignedAppointments}
         canManageAttachments={canManageInspectionAttachments}
         canRemoveAttachments={canRemoveInspectionAttachments}
         currentUserId={session.user.id}
@@ -2451,8 +2522,8 @@ function AccessDenied({ notice, onSignOut }) {
 
 function InspectorWorkspace({
   tab, setTab, session, stats, appointments, reports, pmes, history, attachments,
-  attachmentHistory, canCreateInspection, canManageAttachments, canRemoveAttachments,
-  notice, onSignOut, onSaveReport, onUpload, onOpen, onDownload, onPreview, onRemove,
+  attachmentHistory, canCreateInspection, canManageAssignedAppointments, canManageAttachments, canRemoveAttachments,
+  notice, onSignOut, onSaveReport, onAssignedStatusChange, onUpload, onOpen, onDownload, onPreview, onRemove,
 }) {
   const nav = [['dash', 'Tableau de bord'], ['inspections', 'Inspection'], ['cfg', 'Réglages']]
   const cards = [
@@ -2494,10 +2565,12 @@ function InspectorWorkspace({
         canSchedule={false}
         canUpdate={false}
         canCreateInspection={canCreateInspection}
+        canManageAssignedAppointments={canManageAssignedAppointments}
         canManageAttachments={canManageAttachments}
         canRemoveAttachments={canRemoveAttachments}
         onSave={() => false}
         onSaveReport={onSaveReport}
+        onAssignedStatusChange={onAssignedStatusChange}
         onUpload={onUpload}
         onOpen={onOpen}
         onDownload={onDownload}
@@ -2666,7 +2739,7 @@ function InspectionForm({ onSave, appointmentId = null }) {
   </form>
 }
 
-function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, canSchedule, canUpdate, canCreateInspection = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', onSave, onSaveReport, onUpload, onOpen, onDownload, onPreview, onRemove }) {
+function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, canSchedule, canUpdate, canCreateInspection = false, canManageAssignedAppointments = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', onSave, onSaveReport, onAssignedStatusChange, onUpload, onOpen, onDownload, onPreview, onRemove }) {
   const emptyForm = () => ({
     pmeId: '',
     scheduledAt: '',
@@ -2678,8 +2751,11 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
   })
   const [form, setForm] = useState(emptyForm)
   const [busy, setBusy] = useState(false)
+  const [plannerOpen, setPlannerOpen] = useState(false)
+  const [activeStatus, setActiveStatus] = useState('PLANIFIEE')
   const pmeNames = new Map(pmes.map(pme => [String(pme.id), pme.nom]))
   const pmeById = new Map(pmes.map(pme => [String(pme.id), pme]))
+  const reportByAppointment = new Map(reports.filter(report => report.appointmentId).map(report => [report.appointmentId, report]))
   const startEdit = appointment => setForm({
     id: appointment.id,
     pmeId: String(appointment.pmeId),
@@ -2700,11 +2776,26 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
     }
   }
   const statusClass = { PLANIFIEE: 'bleu', EFFECTUEE: 'vert', REPORTEE: 'orange', ANNULEE: 'gris' }
+  const categories = [
+    { status: 'PLANIFIEE', label: 'Inspections planifiées' },
+    { status: 'EFFECTUEE', label: 'Inspections effectuées' },
+    { status: 'REPORTEE', label: 'Inspections repoussées' },
+    { status: 'ANNULEE', label: 'Inspections annulées' },
+  ]
+  const visibleAppointments = appointments
+    .filter(appointment => appointment.status === activeStatus)
+    .sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt))
   return <section className="inspection-planning">
-    <h2>Inspections PME</h2>
-    <p>{canSchedule ? 'Planification des rendez-vous, suivi des statuts et historique des modifications.' : 'Rendez-vous qui te sont attribués, informations de visite et compte rendu de terrain.'}</p>
-    {(canSchedule || (canUpdate && form.id)) && <form className="admin-editor" onSubmit={submit}>
-      <h3>{form.id ? 'Modifier ou reporter un rendez-vous' : 'Planifier un rendez-vous d’inspection'}</h3>
+    <header className="inspection-heading">
+      <div><h2>Suivi des inspections</h2>
+        <p>{canSchedule ? 'Planifie les visites et consulte leurs rapports et leur historique.' : 'Consulte tes affectations, documente la visite et suis son statut.'}</p>
+      </div>
+      {canSchedule && <button className="btn" type="button" onClick={() => { setPlannerOpen(value => !value); setForm(emptyForm()) }}>
+        {plannerOpen ? 'Fermer le formulaire' : '+ Ajouter une inspection'}
+      </button>}
+    </header>
+    {(canSchedule && plannerOpen || canUpdate && form.id) && <form className="admin-editor inspection-editor" onSubmit={submit}>
+      <h3>{form.id ? 'Modifier le rendez-vous' : 'Nouvelle inspection planifiée'}</h3>
       <div className="grid">
         <div><label>PME à inspecter</label><select value={form.pmeId} disabled={Boolean(form.id)} onChange={event => setForm(current => ({ ...current, pmeId: event.target.value }))} required>
           <option value="">Sélectionner une PME</option>
@@ -2720,7 +2811,6 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
           {agents.map(agent => <option key={agent.user_id} value={agent.user_id}>{agent.email} · {agent.role === 'inspecteur' ? 'Agent inspecteur' : agent.role === 'admin' ? 'Administrateur' : 'Agent'}</option>)}
         </select></div>
         <div><label>Nom complet de l’inspecteur</label><input value={form.inspectorName} onChange={event => setForm(current => ({ ...current, inspectorName: event.target.value }))} required /></div>
-        <div><label>Statut</label><select value={form.status} onChange={event => setForm(current => ({ ...current, status: event.target.value }))}>{INSPECTION_APPOINTMENT_STATUSES.map(status => <option key={status} value={status}>{INSPECTION_APPOINTMENT_LABELS[status]}</option>)}</select></div>
         <div className="full"><label>Observations ou instructions</label><textarea rows="3" value={form.instructions} onChange={event => setForm(current => ({ ...current, instructions: event.target.value }))} /></div>
       </div>
       <div className="row">
@@ -2728,58 +2818,146 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
         <button className="btn" disabled={busy || (!form.id && !canSchedule) || (form.id && !canUpdate)}>{busy ? 'Enregistrement…' : form.id ? 'Enregistrer la modification' : 'Planifier l’inspection'}</button>
       </div>
     </form>}
-    <h3>Rendez-vous et historique des PME</h3>
-    {appointments.length ? <div className="tw"><table className="pme-table"><thead><tr>
-      <th>PME</th><th>Date et heure</th><th>Lieu</th><th>Inspecteur</th><th>Statut</th><th>Instructions</th><th>Pièces jointes</th>{canCreateInspection && <th>Compte rendu</th>}<th>Action</th>
-    </tr></thead><tbody>
-      {[...appointments].sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt)).map(appointment => <tr key={appointment.id}>
-        <td data-label="PME">{pmeNames.get(String(appointment.pmeId)) || `PME n° ${appointment.pmeId}`}</td>
-        <td data-label="Date et heure">{new Date(appointment.scheduledAt).toLocaleString('fr-FR')}</td>
-        <td data-label="Lieu">{appointment.location}</td>
-        <td data-label="Inspecteur">{appointment.inspectorName}</td>
-        <td data-label="Statut"><Tag s={{ label: INSPECTION_APPOINTMENT_LABELS[appointment.status] || appointment.status, cls: statusClass[appointment.status] || 'gris' }} /></td>
-        <td data-label="Instructions">{appointment.instructions || '—'}</td>
-        <td data-label="Pièces jointes"><InspectionAttachmentManager
-          pmeId={appointment.pmeId}
-          appointmentId={appointment.id}
-          attachments={attachments.filter(file => file.appointmentId === appointment.id && file.isActive)}
-          history={attachmentHistory.filter(event => event.attachment_id && attachments.some(file => file.id === event.attachment_id && file.appointmentId === appointment.id))}
-          canManage={canManageAttachments}
-          canRemove={canRemoveAttachments}
-          onUpload={onUpload}
-          onOpen={onOpen}
-          onDownload={onDownload}
-          onPreview={onPreview}
-          onRemove={onRemove}
-        /></td>
-        {canCreateInspection && <td data-label="Compte rendu">{reports.some(report => report.appointmentId === appointment.id)
-          ? 'Compte rendu déjà enregistré'
-          : pmeById.get(String(appointment.pmeId))?.authorizationStatus !== 'EN_ATTENTE_INSPECTION'
-            ? 'Statut non éligible au compte rendu'
-            : <details>
-          <summary>Renseigner le résultat</summary>
-          <InspectionForm appointmentId={appointment.id} onSave={report => onSaveReport(appointment.pmeId, report)} />
-        </details>}</td>}
-        <td data-label="Action">{canUpdate && <button className="btn sec" onClick={() => startEdit(appointment)}>Modifier / reporter</button>}</td>
-      </tr>)}
-    </tbody></table></div> : <p>Aucun rendez-vous d’inspection planifié.</p>}
-    {reports.length > 0 && <section>
-      <h3>Historique des comptes rendus accessibles</h3>
-      <ul className="history-list">{reports.map(report => <li key={report.id}>
-        <strong>{({ CONFORME: 'Conforme', CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Inspection à reprogrammer' })[report.result] || report.result}</strong>
-        {' · '}{pmeNames.get(String(report.pmeId)) || `PME n° ${report.pmeId}`}
-        {' · '}{fmt(report.date)} · {report.inspectorName} · {report.observations}
-      </li>)}</ul>
-    </section>}
-    <h3>Historique des planifications</h3>
+    <div className="inspection-status-tabs" role="tablist" aria-label="Catégories d’inspection">
+      {categories.map(category => <button
+        key={category.status}
+        type="button"
+        role="tab"
+        aria-selected={activeStatus === category.status}
+        className={activeStatus === category.status ? 'is-active' : ''}
+        onClick={() => setActiveStatus(category.status)}
+      >{category.label}<span>{appointments.filter(item => item.status === category.status).length}</span></button>)}
+    </div>
+    {visibleAppointments.length ? <div className="inspection-card-list">
+      {visibleAppointments.map(appointment => {
+        const pme = pmeById.get(String(appointment.pmeId))
+        const report = reportByAppointment.get(appointment.id)
+        const resultLabels = { CONFORME: 'Conforme', CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Inspection à reprogrammer' }
+        return <article className="inspection-card" key={appointment.id}>
+          <div className="inspection-card-heading">
+            <div><span className="inspection-eyebrow">PME n° {pme?.numero || appointment.pmeId}</span>
+              <h3>{pme?.nom || `PME n° ${appointment.pmeId}`}</h3>
+            </div>
+            <Tag s={{ label: INSPECTION_APPOINTMENT_LABELS[appointment.status] || appointment.status, cls: statusClass[appointment.status] || 'gris' }} />
+          </div>
+          <dl className="inspection-details">
+            <div><dt>Lieu</dt><dd>{appointment.location || pme?.adresse || 'Non renseigné'}{pme?.communes ? ` · ${pme.communes}` : ''}</dd></div>
+            <div><dt>Date prévue</dt><dd>{new Date(appointment.scheduledAt).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
+            <div><dt>Inspecteur affecté</dt><dd>{appointment.inspectorName || 'Non renseigné'}</dd></div>
+            {appointment.instructions && <div className="inspection-detail-wide"><dt>Instructions</dt><dd>{appointment.instructions}</dd></div>}
+            {appointment.statusReason && <div className="inspection-detail-wide"><dt>{appointment.status === 'ANNULEE' ? 'Motif d’annulation' : 'Motif du report'}</dt><dd>{appointment.statusReason}</dd></div>}
+            {appointment.statusObservations && <div className="inspection-detail-wide"><dt>Observations complémentaires</dt><dd>{appointment.statusObservations}</dd></div>}
+          </dl>
+          {report && <section className="inspection-report-summary">
+            <div><strong>Résultat</strong><span>{resultLabels[report.result] || report.result}</span></div>
+            <div><strong>Date effective</strong><span>{fmt(report.date)} · {report.inspectorName}</span></div>
+            <p>{report.observations}</p>
+            <InspectionAttachmentManager
+              pmeId={appointment.pmeId}
+              reportId={report.id}
+              attachments={attachments.filter(file => file.reportId === report.id && file.isActive)}
+              history={attachmentHistory.filter(event => event.attachment_id && attachments.some(file => file.id === event.attachment_id && file.reportId === report.id))}
+              canManage={canManageAttachments}
+              canRemove={canRemoveAttachments}
+              onUpload={onUpload}
+              onOpen={onOpen}
+              onDownload={onDownload}
+              onPreview={onPreview}
+              onRemove={onRemove}
+            />
+          </section>}
+          {!report && canCreateInspection && ['PLANIFIEE', 'REPORTEE'].includes(appointment.status) && (
+            pme?.authorizationStatus !== 'EN_ATTENTE_INSPECTION'
+              ? <p className="inspection-inline-note">Le statut administratif actuel ne permet pas encore d’enregistrer un rapport.</p>
+              : <details className="inspection-report-entry">
+                <summary>Confirmer la réalisation et renseigner le rapport</summary>
+                <p>En enregistrant le compte rendu, le rendez-vous sera marqué « Effectuée ».</p>
+                <InspectionForm appointmentId={appointment.id} onSave={reportData => onSaveReport(appointment.pmeId, reportData)} />
+              </details>
+          )}
+          {canManageAssignedAppointments && ['PLANIFIEE', 'REPORTEE'].includes(appointment.status) && !report && <AssignedAppointmentActions
+            appointment={appointment}
+            onSubmit={onAssignedStatusChange}
+          />}
+          {canUpdate && <div className="inspection-manager-actions">
+            <button className="btn sec" type="button" onClick={() => startEdit(appointment)}>Modifier le rendez-vous</button>
+          </div>}
+          <InspectionAttachmentManager
+            pmeId={appointment.pmeId}
+            appointmentId={appointment.id}
+            attachments={attachments.filter(file => file.appointmentId === appointment.id && file.isActive)}
+            history={attachmentHistory.filter(event => event.attachment_id && attachments.some(file => file.id === event.attachment_id && file.appointmentId === appointment.id))}
+            canManage={canManageAttachments}
+            canRemove={canRemoveAttachments}
+            onUpload={onUpload}
+            onOpen={onOpen}
+            onDownload={onDownload}
+            onPreview={onPreview}
+            onRemove={onRemove}
+          />
+        </article>
+      })}
+    </div> : <p className="inspection-empty">Aucune inspection dans cette catégorie.</p>}
+    <h3 className="inspection-history-heading">Historique des opérations</h3>
     {history.length ? <ul className="history-list">{history.map(event => <li key={event.id}>
-      <strong>{event.action === 'PLANIFICATION' ? 'Rendez-vous planifié' : 'Rendez-vous modifié'}</strong>
+      <strong>{event.action === 'PLANIFICATION' ? 'Rendez-vous planifié' : 'Rendez-vous mis à jour'}</strong>
       {' · '}{pmeNames.get(String(event.pme_id)) || `PME n° ${event.pme_id}`}
       {' · '}{new Date(event.created_at).toLocaleString('fr-FR')}
       {' · utilisateur '}{event.actor_id || '—'}
       {event.after_data?.status && ` · ${INSPECTION_APPOINTMENT_LABELS[event.after_data.status] || event.after_data.status}`}
+      {event.after_data?.status_reason && ` · Motif : ${event.after_data.status_reason}`}
+      {event.before_data?.scheduled_at && event.after_data?.scheduled_at && event.before_data.scheduled_at !== event.after_data.scheduled_at
+        ? ` · Ancienne date : ${new Date(event.before_data.scheduled_at).toLocaleString('fr-FR')} · Nouvelle date : ${new Date(event.after_data.scheduled_at).toLocaleString('fr-FR')}` : ''}
     </li>)}</ul> : <p>Aucune modification enregistrée.</p>}
   </section>
+}
+
+function AssignedAppointmentActions({ appointment, onSubmit }) {
+  const [mode, setMode] = useState('')
+  const [scheduledAt, setScheduledAt] = useState('')
+  const [reason, setReason] = useState('')
+  const [observations, setObservations] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async event => {
+    event.preventDefault()
+    if (!reason.trim()) return
+    if (mode === 'ANNULEE' && !window.confirm(`Annuler l’inspection ? Motif : ${reason.trim()}`)) return
+    setBusy(true)
+    try {
+      const saved = await onSubmit(appointment.id, mode, scheduledAt, reason, observations)
+      if (saved) {
+        setMode('')
+        setScheduledAt('')
+        setReason('')
+        setObservations('')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <div className="inspection-assigned-actions">
+    {!mode ? <div className="row">
+      <button className="btn sec" type="button" onClick={() => setMode('REPORTEE')}>Reporter</button>
+      <button className="btn red" type="button" onClick={() => setMode('ANNULEE')}>Annuler l’inspection</button>
+    </div> : <form className="inspection-status-form" onSubmit={submit}>
+      <h4>{mode === 'REPORTEE' ? 'Reporter cette inspection' : 'Annuler cette inspection'}</h4>
+      {mode === 'REPORTEE' && <label>Nouvelle date et heure
+        <input type="datetime-local" value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} required />
+      </label>}
+      <label>Motif obligatoire
+        <textarea value={reason} onChange={event => setReason(event.target.value)} rows="2" required />
+      </label>
+      {mode === 'REPORTEE' && <label>Observations complémentaires
+        <textarea value={observations} onChange={event => setObservations(event.target.value)} rows="2" />
+      </label>}
+      <div className="row">
+        <button className="btn sec" type="button" disabled={busy} onClick={() => setMode('')}>Retour</button>
+        <button className={mode === 'ANNULEE' ? 'btn red' : 'btn'} disabled={busy || !reason.trim()}>
+          {busy ? 'Enregistrement…' : mode === 'REPORTEE' ? 'Confirmer le report' : 'Confirmer l’annulation'}
+        </button>
+      </div>
+    </form>}
+  </div>
 }
 
 function InspectionAttachmentManager({ pmeId, appointmentId = null, reportId = null, attachments, history, canManage, canRemove = canManage, onUpload, onOpen, onDownload, onPreview, onRemove }) {

@@ -1,13 +1,13 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useFocusEffect, useRouter } from 'expo-router'
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
 
 import { useAuth } from '@/src/auth/AuthProvider'
 import { isInspectionOnlyRole } from '@/src/auth/inspectionAccess'
 import { ActionButton, Badge, BodyText, Card, ErrorState, Header, LoadingState, Page, SectionTitle } from '@/src/components/Ui'
-import { createInspectionReport, fetchAppointmentsAndReports, uploadInspectionAttachment, type Appointment, type InspectionReport, type UploadedAttachment } from '@/src/lib/data'
+import { createInspectionReport, fetchAppointmentsAndReports, openPrivateFile, updateAssignedInspectionAppointment, uploadInspectionAttachment, type Appointment, type AssignedPme, type InspectionAttachment, type InspectionReport, type UploadedAttachment } from '@/src/lib/data'
 import { colors } from '@/src/theme'
 
 export default function InspectionsScreen() {
@@ -15,9 +15,12 @@ export default function InspectionsScreen() {
   const { online, accessVerified, permissions, session, role } = useAuth()
   const [appointments, setAppointments] = useState<Appointment[]>([])
   const [reports, setReports] = useState<InspectionReport[]>([])
+  const [pmes, setPmes] = useState<AssignedPme[]>([])
+  const [attachments, setAttachments] = useState<InspectionAttachment[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [activeReportAppointment, setActiveReportAppointment] = useState<number | null>(null)
+  const [activeStatus, setActiveStatus] = useState('PLANIFIEE')
   const [feedback, setFeedback] = useState('')
   const canRead = permissions.includes('inspection.read')
   const inspectionOnlyAgent = isInspectionOnlyRole(role)
@@ -26,6 +29,8 @@ export default function InspectionsScreen() {
     if (!online || !accessVerified || !canRead) {
       setAppointments([])
       setReports([])
+      setPmes([])
+      setAttachments([])
       setLoading(false)
       setError(!online ? 'Une connexion est requise pour vérifier les inspections autorisées.' : '')
       return
@@ -33,9 +38,11 @@ export default function InspectionsScreen() {
     setLoading(true)
     setError('')
     try {
-      const result = await fetchAppointmentsAndReports()
+      const result = await fetchAppointmentsAndReports(inspectionOnlyAgent)
       setAppointments(result.appointments)
       setReports(result.reports)
+      setPmes(result.pmes)
+      setAttachments(result.attachments)
     } catch (reason) {
       setAppointments([])
       setReports([])
@@ -43,12 +50,18 @@ export default function InspectionsScreen() {
     } finally {
       setLoading(false)
     }
-  }, [online, accessVerified, canRead])
+  }, [online, accessVerified, canRead, inspectionOnlyAgent])
 
   useFocusEffect(useCallback(() => {
     void load()
     return () => undefined
   }, [load]))
+
+  useEffect(() => {
+    if (!inspectionOnlyAgent) return
+    const timer = setInterval(() => { void load() }, 60_000)
+    return () => clearInterval(timer)
+  }, [inspectionOnlyAgent, load])
 
   return (
     <Page>
@@ -59,17 +72,46 @@ export default function InspectionsScreen() {
       {loading && !appointments.length && !reports.length ? <LoadingState label="Chargement des inspections…" /> : null}
       {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
       {feedback ? <BodyText>{feedback}</BodyText> : null}
-      <SectionTitle>Rendez-vous</SectionTitle>
-      {!appointments.length && !loading && !error ? <BodyText muted>Aucun rendez-vous visible.</BodyText> : null}
-      {appointments.map(item => (
+      <View style={styles.statusTabs}>
+        {appointmentStatuses.map(status => (
+          <Pressable key={status} accessibilityRole="tab" accessibilityState={{ selected: activeStatus === status }} onPress={() => setActiveStatus(status)} style={[styles.statusTab, activeStatus === status && styles.statusTabSelected]}>
+            <Text style={[styles.statusTabText, activeStatus === status && styles.statusTabTextSelected]}>{appointmentStatusLabels[status]} · {appointments.filter(item => item.status === status).length}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {!appointments.some(item => item.status === activeStatus) && !loading && !error ? <BodyText muted>Aucune inspection dans cette catégorie.</BodyText> : null}
+      {appointments.filter(item => item.status === activeStatus).map(item => {
+        const pme = pmes.find(row => row.id === item.pme_id)
+        const report = reports.find(row => row.appointment_id === item.id)
+        return (
         <Card key={`appointment-${item.id}`}>
-          <Text style={styles.title}>PME {item.pme_id} · {item.status.replaceAll('_', ' ')}</Text>
+          <Text style={styles.title}>{pme?.nom || `PME ${item.pme_id}`}</Text>
+          <Text style={styles.meta}>PME n° {item.pme_id} · {appointmentStatusLabels[item.status] || item.status.replaceAll('_', ' ')}</Text>
           <Text style={styles.meta}>{new Date(item.scheduled_at).toLocaleString('fr-FR')}</Text>
-          <Text style={styles.meta}>{item.location}</Text>
+          <Text style={styles.meta}>{item.location}{pme?.adresse ? ` · ${pme.adresse}` : ''}{pme?.communes ? ` · ${pme.communes}` : ''}</Text>
           <Text style={styles.meta}>Inspecteur : {item.inspector_name || 'Non renseigné'}</Text>
           {item.instructions ? <Text style={styles.body}>{item.instructions}</Text> : null}
-          <Badge tone="blue">{item.status === 'PLANIFIEE' ? 'Planifiée' : item.status.replaceAll('_', ' ')}</Badge>
-          {inspectionOnlyAgent && !reports.some(report => report.appointment_id === item.id) ? (
+          {item.status_reason ? <Text style={styles.body}>Motif : {item.status_reason}</Text> : null}
+          {item.status_observations ? <Text style={styles.body}>Observations : {item.status_observations}</Text> : null}
+          <Badge tone={item.status === 'EFFECTUEE' ? 'green' : item.status === 'ANNULEE' ? 'orange' : 'blue'}>{appointmentStatusLabels[item.status] || item.status.replaceAll('_', ' ')}</Badge>
+          {report ? (
+            <View style={styles.reportSummary}>
+              <Text style={styles.body}>Réalisation : {report.inspection_date} · {report.inspector_name}</Text>
+              <Badge tone={report.result.startsWith('CONFORME') ? 'green' : 'orange'}>{resultLabels[report.result] || report.result}</Badge>
+              <Text style={styles.body}>{report.observations}</Text>
+            </View>
+          ) : null}
+          {attachments.filter(file => file.appointment_id === item.id || (report && file.report_id === report.id)).map(file => (
+            <Pressable
+              key={`attachment-${file.id}`}
+              accessibilityRole="button"
+              onPress={() => void openPrivateFile('pme-inspection-files', file.storage_path).catch(reason => setError(reason instanceof Error ? reason.message : 'Ouverture de la pièce jointe impossible.'))}
+              style={styles.attachmentLink}
+            >
+              <Text style={styles.attachmentText}>{file.file_name} · {(file.file_size / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} Ko</Text>
+            </Pressable>
+          ))}
+          {inspectionOnlyAgent && ['PLANIFIEE', 'REPORTEE'].includes(item.status) && !report ? (
             activeReportAppointment === item.id ? (
               <InspectorReportEntry
                 appointment={item}
@@ -84,8 +126,17 @@ export default function InspectionsScreen() {
               />
             ) : <ActionButton label="Renseigner le résultat" onPress={() => setActiveReportAppointment(item.id)} secondary />
           ) : null}
+          {inspectionOnlyAgent && ['PLANIFIEE', 'REPORTEE'].includes(item.status) ? (
+            <AssignedAppointmentActionsMobile
+              appointment={item}
+              onSaved={async message => {
+                setFeedback(message)
+                await load()
+              }}
+            />
+          ) : null}
         </Card>
-      ))}
+      )})}
       <SectionTitle>Rapports récents</SectionTitle>
       {!reports.length && !loading && !error ? <BodyText muted>Aucun rapport visible.</BodyText> : null}
       {reports.map(report => {
@@ -105,11 +156,120 @@ export default function InspectionsScreen() {
   )
 }
 
+const appointmentStatuses = ['PLANIFIEE', 'EFFECTUEE', 'REPORTEE', 'ANNULEE']
+const appointmentStatusLabels: Record<string, string> = {
+  PLANIFIEE: 'Inspections planifiées',
+  EFFECTUEE: 'Inspections effectuées',
+  REPORTEE: 'Inspections repoussées',
+  ANNULEE: 'Inspections annulées',
+}
+
 const resultLabels: Record<string, string> = {
   CONFORME: 'Conforme',
   CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations',
   NON_CONFORME: 'Non conforme',
   REINSPECTION_REQUISE: 'Inspection à reprogrammer',
+}
+
+function AssignedAppointmentActionsMobile({
+  appointment, onSaved,
+}: {
+  appointment: Appointment
+  onSaved: (message: string) => Promise<void>
+}) {
+  const [mode, setMode] = useState<'REPORTEE' | 'ANNULEE' | null>(null)
+  const [scheduledAt, setScheduledAt] = useState('')
+  const [reason, setReason] = useState('')
+  const [observations, setObservations] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async () => {
+    if (!mode) return
+    if (!reason.trim()) {
+      setError('Le motif est obligatoire.')
+      return
+    }
+    if (mode === 'ANNULEE') {
+      Alert.alert('Confirmer l’annulation', 'Cette inspection sera conservée avec le statut Annulée.', [
+        { text: 'Retour', style: 'cancel' },
+        { text: 'Annuler l’inspection', style: 'destructive', onPress: () => void save('ANNULEE') },
+      ])
+      return
+    }
+    await save('REPORTEE')
+  }
+
+  const save = async (status: 'REPORTEE' | 'ANNULEE') => {
+    setBusy(true)
+    setError('')
+    try {
+      const dateValue = scheduledAt.trim().replace(' ', 'T')
+      await updateAssignedInspectionAppointment(
+        appointment.id,
+        status,
+        status === 'REPORTEE' ? dateValue : null,
+        reason,
+        observations,
+      )
+      setMode(null)
+      setScheduledAt('')
+      setReason('')
+      setObservations('')
+      await onSaved(status === 'REPORTEE' ? 'Inspection reportée et historique mis à jour.' : 'Inspection annulée et historique mis à jour.')
+    } catch (reasonValue) {
+      setError(reasonValue instanceof Error ? reasonValue.message : 'Mise à jour impossible.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <View style={styles.statusActions}>
+      {!mode ? (
+        <View style={styles.actions}>
+          <ActionButton label="Reporter" onPress={() => setMode('REPORTEE')} secondary />
+          <ActionButton label="Annuler l’inspection" onPress={() => setMode('ANNULEE')} secondary />
+        </View>
+      ) : (
+        <View style={styles.reportForm}>
+          <Text style={styles.title}>{mode === 'REPORTEE' ? 'Reporter l’inspection' : 'Annuler l’inspection'}</Text>
+          {mode === 'REPORTEE' ? (
+            <TextInput
+              style={styles.input}
+              value={scheduledAt}
+              onChangeText={setScheduledAt}
+              placeholder="Nouvelle date et heure (AAAA-MM-JJ HH:MM)"
+              accessibilityLabel="Nouvelle date et heure"
+            />
+          ) : null}
+          <TextInput
+            style={[styles.input, styles.multiline]}
+            value={reason}
+            onChangeText={setReason}
+            placeholder="Motif obligatoire"
+            accessibilityLabel="Motif obligatoire"
+            multiline
+          />
+          {mode === 'REPORTEE' ? (
+            <TextInput
+              style={[styles.input, styles.multiline]}
+              value={observations}
+              onChangeText={setObservations}
+              placeholder="Observations complémentaires (facultatif)"
+              accessibilityLabel="Observations complémentaires"
+              multiline
+            />
+          ) : null}
+          {error ? <ErrorState message={error} /> : null}
+          <View style={styles.actions}>
+            <ActionButton label="Retour" onPress={() => setMode(null)} secondary />
+            <ActionButton label={mode === 'REPORTEE' ? 'Confirmer le report' : 'Confirmer l’annulation'} onPress={() => void submit()} loading={busy} />
+          </View>
+        </View>
+      )}
+    </View>
+  )
 }
 
 function InspectorReportEntry({
@@ -221,6 +381,15 @@ const styles = StyleSheet.create({
   meta: { color: colors.muted, fontSize: 12, lineHeight: 18 },
   body: { color: colors.ink, fontSize: 13, lineHeight: 19 },
   reportForm: { gap: 10, paddingTop: 12 },
+  statusTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 8 },
+  statusTab: { borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 9, backgroundColor: '#fff' },
+  statusTabSelected: { borderColor: colors.green, backgroundColor: '#eaf4ed' },
+  statusTabText: { color: colors.ink, fontSize: 12, fontWeight: '700' },
+  statusTabTextSelected: { color: colors.green },
+  statusActions: { gap: 8, paddingTop: 5 },
+  reportSummary: { gap: 8, padding: 11, borderWidth: 1, borderColor: colors.line, borderRadius: 10, backgroundColor: '#f7faf7' },
+  attachmentLink: { paddingVertical: 8 },
+  attachmentText: { color: colors.green, fontSize: 13, fontWeight: '700' },
   input: { borderWidth: 1, borderColor: colors.line, borderRadius: 10, padding: 11, color: colors.ink },
   multiline: { minHeight: 90, textAlignVertical: 'top' },
   resultChoices: { gap: 6 },

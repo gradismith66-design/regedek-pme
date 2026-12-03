@@ -32,7 +32,11 @@ export type Appointment = {
   inspector_name?: string
   instructions: string
   status: string
+  status_reason: string
+  status_observations: string
 }
+
+export type AssignedPme = Pick<Pme, 'id' | 'nom' | 'adresse' | 'communes'>
 
 export type InspectionReport = {
   id: number
@@ -44,6 +48,18 @@ export type InspectionReport = {
   inspector_id: string | null
   inspector_name: string
   created_at: string
+}
+
+export type InspectionAttachment = {
+  id: number
+  pme_id: number
+  appointment_id: number | null
+  report_id: number | null
+  storage_path: string
+  file_name: string
+  mime_type: string
+  file_size: number
+  uploaded_at: string
 }
 
 export type InspectorDashboardStats = {
@@ -132,24 +148,63 @@ export async function fetchInspectorDashboardStats(): Promise<InspectorDashboard
   }
 }
 
-export async function fetchAppointmentsAndReports() {
+export async function fetchAppointmentsAndReports(inspectorOnly = false) {
   const client = assertBackend()
-  const [appointmentResult, reportResult] = await Promise.all([
+  if (inspectorOnly) {
+    const { error } = await client.rpc('activate_due_assigned_inspections')
+    if (error) throw error
+  }
+  const [appointmentResult, reportResult, assignedPmeResult, attachmentResult] = await Promise.all([
     client.from('pme_inspection_appointments')
-      .select('id,pme_id,scheduled_at,location,inspector_id,inspector_name,instructions,status')
+      .select('id,pme_id,scheduled_at,location,inspector_id,inspector_name,instructions,status,status_reason,status_observations')
       .order('scheduled_at', { ascending: true })
       .limit(100),
     client.from('pme_inspection_reports')
       .select('id,pme_id,appointment_id,result,observations,inspection_date,inspector_id,inspector_name,created_at')
       .order('created_at', { ascending: false })
       .limit(50),
+    inspectorOnly
+      ? client.rpc('inspector_assigned_pmes')
+      : Promise.resolve({ data: [], error: null }),
+    client.from('pme_inspection_attachments')
+      .select('id,pme_id,appointment_id,report_id,storage_path,file_name,mime_type,file_size,uploaded_at')
+      .eq('is_active', true)
+      .order('uploaded_at', { ascending: false })
+      .limit(100),
   ])
-  const error = appointmentResult.error || reportResult.error
+  const error = appointmentResult.error || reportResult.error || assignedPmeResult.error || attachmentResult.error
   if (error) throw error
   return {
     appointments: (appointmentResult.data ?? []) as Appointment[],
     reports: (reportResult.data ?? []) as InspectionReport[],
+    pmes: (assignedPmeResult.data ?? []) as AssignedPme[],
+    attachments: (attachmentResult.data ?? []) as InspectionAttachment[],
   }
+}
+
+export async function updateAssignedInspectionAppointment(
+  appointmentId: number,
+  status: 'REPORTEE' | 'ANNULEE',
+  scheduledAt: string | null,
+  reason: string,
+  observations = '',
+) {
+  const client = assertBackend()
+  if (!reason.trim()) throw new Error('Le motif est obligatoire.')
+  if (status === 'REPORTEE' && (!scheduledAt || new Date(scheduledAt).getTime() <= Date.now())) {
+    throw new Error('La nouvelle date doit être dans le futur.')
+  }
+  const { data, error } = await client.rpc('update_assigned_inspection_appointment', {
+    p_appointment_id: appointmentId,
+    p_status: status,
+    p_scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
+    p_reason: reason.trim(),
+    p_observations: observations.trim(),
+  })
+  if (error) throw error
+  const appointment = Array.isArray(data) ? data[0] : data
+  if (!appointment) throw new Error('Le serveur n’a retourné aucun rendez-vous après la mise à jour.')
+  return appointment as Appointment
 }
 
 export async function createInspectionReport(

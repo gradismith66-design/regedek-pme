@@ -81,6 +81,12 @@ The forward migration `20261203090000_inspector_role_and_scoped_access.sql` assi
 | Agent inspecteur | Change PME authorization status or administrative fields | Deny |
 | Agent inspecteur | Open browser/mobile administrative routes directly | No data or administrative operation; redirect/block |
 | Agent / supervisor / admin not assigned | Existing application access after migration | Preserve all prior effective permissions |
+| Agent inspecteur | Report own open assigned appointment | Insert report and atomically move appointment to `EFFECTUEE`; append history |
+| Agent inspecteur | Report canceled/completed or another inspector's appointment | Deny |
+| Agent inspecteur | Reschedule own open appointment with a future date and required reason | Move to `REPORTEE`; retain before/after date, reason, actor, and timestamp |
+| Agent inspecteur | Cancel own open appointment without a reason | Deny |
+| Agent inspecteur | Cancel own open appointment with a reason | Move to `ANNULEE`; retain appointment and append history |
+| Agent inspecteur | Load a postponed appointment on/after its new scheduled time | Return it to `PLANIFIEE`; append history while retaining the previous postponement in the before snapshot |
 
 For every denial, repeat the request directly against PostgREST, RPC, and Storage endpoints with the authenticated test JWT; do not rely on the React interface.
 
