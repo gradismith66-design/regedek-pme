@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './supabase.js'
 import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
 import { isInspectionOnlyRole } from './inspectionAgents.js'
+import { COMMUNES_KINSHASA, parseCommunes } from './communes.js'
 import './inspection.css'
 import {
   getOfflineSummary,
@@ -1137,7 +1138,7 @@ export default function App() {
     const transaction = (Number(p.nbAutorisations || 1) > 1 || normalize(p.source).toLowerCase().includes('renouv')) ? 'Renouvellement' : 'Nouvelle autorisation'
     const year = (p.dateAut || p.expAut || '').slice(0, 4)
     const isIncomplete = !p.nom || !p.type || !p.numAut || !p.dateAut || !p.expAut || !p.adresse || !p.tel
-    const communes = normalize(p.communes).split(/[;,]/).map(v => v.trim()).filter(Boolean)
+    const communes = parseCommunes(p.communes)
 
     return { ...p, numero: index + 1, mine, dernier, totalSacs, sAut, sAgr, sAct, transaction, year, isIncomplete, communes }
   }), [pmes, achats, cfg])
@@ -1253,7 +1254,10 @@ export default function App() {
     return () => { active = false }
   }, [isTerrainRoute, tab, canReadActivities, dashboardBuckets[0]?.key])
 
-  const communeOptions = useMemo(() => Array.from(new Set(rows.flatMap(r => r.communes))).sort(), [rows])
+  const communeOptions = useMemo(() => [
+    ...COMMUNES_KINSHASA,
+    ...new Set(rows.flatMap(r => r.communes).filter(commune => !COMMUNES_KINSHASA.includes(commune))),
+  ], [rows])
   const yearOptions = useMemo(() => Array.from(new Set(rows.map(r => r.year).filter(Boolean))).sort((a, b) => b.localeCompare(a)), [rows])
   const documentStats = id => {
     const current = documents.filter(d => d.pmeId === id)
@@ -1263,7 +1267,7 @@ export default function App() {
   const filtered = rows.filter(r =>
     (!q || [r.numero, String(r.numero).padStart(3, '0'), r.nom, r.contact, r.numAut, r.adresse, r.tel].join(' ').toLowerCase().includes(q.trim().toLowerCase())) &&
     (!fType || r.type === fType) &&
-    (!fCommune || r.communes.some(c => c.toLowerCase().includes(fCommune.toLowerCase()))) &&
+    (!fCommune || r.communes.includes(fCommune)) &&
     (!fStatAut || r.sAut.label === fStatAut) &&
     (!fStatMin || r.sAgr.label === fStatMin) &&
     (!fDossierStatus || r.dossierStatus === fDossierStatus) &&
