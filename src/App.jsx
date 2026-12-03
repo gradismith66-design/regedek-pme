@@ -3,6 +3,11 @@ import { supabase } from './supabase.js'
 import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
 import { isInspectionOnlyRole } from './inspectionAgents.js'
 import { COMMUNES_KINSHASA, parseCommunes } from './communes.js'
+import {
+  createAdministrativeReportSheets,
+  createInspectionReportSheets,
+  matchesAdministrativeAuthorizationStatus,
+} from './administrativeReport.js'
 import './inspection.css'
 import {
   getOfflineSummary,
@@ -210,7 +215,7 @@ const authTag = (status, expiry) => status === 'AUTORISE' && expiry && expiry < 
 const VIDE = { nom: '', type: 'MENAGE', numAut: '', dateAut: '', expAut: '', dateAgr: '', expAgr: '', contact: '', tel: '', email: '', adresse: '', communes: '', quartiers: '', statutJuridique: '', source: 'saisie manuelle', note: '', dossierStatus: 'DOSSIER_NON_SOUMIS', dossierObservations: '', authorizationStatus: 'EN_ETUDE_ADMINISTRATIVE', authorizationReference: '', authorizationIssueDate: '', authorizationExpiryDate: '', authorizationObservations: '', nonComplianceReason: '', authorizationChangeReason: '', authoritySignerName: '', authoritySignerTitle: '' }
 
 const toPme = (p) => ({
-  id: p.id, nom: p.nom, type: p.type, createdAt: p.created_at, numAut: p.num_aut, dateAut: p.date_aut || '', expAut: p.exp_aut || '',
+  id: p.id, nom: p.nom, type: p.type, createdAt: p.created_at, updatedAt: p.updated_at, numAut: p.num_aut, dateAut: p.date_aut || '', expAut: p.exp_aut || '',
   dateAgr: p.date_agr || '', expAgr: p.exp_agr || '', contact: p.contact, fonction: p.fonction, tel: p.tel,
   email: p.email, adresse: p.adresse, communes: p.communes, quartiers: p.quartiers,
   statutJuridique: p.statut_juridique, source: p.source, nbAutorisations: p.nb_autorisations, note: p.note,
@@ -453,6 +458,8 @@ export default function App() {
   const [q, setQ] = useState('')
   const [fType, setFType] = useState('')
   const [fCommune, setFCommune] = useState('')
+  const [fRegisteredFrom, setFRegisteredFrom] = useState('')
+  const [fRegisteredTo, setFRegisteredTo] = useState('')
   const [fStatAut, setFStatAut] = useState('')
   const [fStatMin, setFStatMin] = useState('')
   const [fDossierStatus, setFDossierStatus] = useState('')
@@ -1268,10 +1275,12 @@ export default function App() {
     (!q || [r.numero, String(r.numero).padStart(3, '0'), r.nom, r.contact, r.numAut, r.adresse, r.tel].join(' ').toLowerCase().includes(q.trim().toLowerCase())) &&
     (!fType || r.type === fType) &&
     (!fCommune || r.communes.includes(fCommune)) &&
+    (!fRegisteredFrom || String(r.createdAt || '').slice(0, 10) >= fRegisteredFrom) &&
+    (!fRegisteredTo || String(r.createdAt || '').slice(0, 10) <= fRegisteredTo) &&
     (!fStatAut || r.sAut.label === fStatAut) &&
     (!fStatMin || r.sAgr.label === fStatMin) &&
     (!fDossierStatus || r.dossierStatus === fDossierStatus) &&
-    (!fAuthorizationStatus || (r.authorizationStatus === fAuthorizationStatus || (fAuthorizationStatus === 'EXPIRE' && authTag(r.authorizationStatus, r.authorizationExpiryDate).label === 'Expiré'))) &&
+    matchesAdministrativeAuthorizationStatus(r, fAuthorizationStatus, todayKinshasa()) &&
     (!fYear || r.year === fYear) &&
     (!fTransaction || r.transaction === fTransaction) &&
     (!fRenewal || (fRenewal === 'oui' ? r.transaction === 'Renouvellement' : r.transaction !== 'Renouvellement')) &&
@@ -1744,6 +1753,23 @@ export default function App() {
     }
     saveSettings({ ...cfg, ...pricingDraft })
   }
+  const exportInspectionReport = () => {
+    try {
+      const url = URL.createObjectURL(createXlsxBlob(createInspectionReportSheets({
+        pmes: pmes.map(pme => ({ ...pme, communes: pme.communes || '' })),
+        appointments: inspectionAppointments,
+        reports: inspections,
+      })))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `rapport-inspections-attribuees-${todayKinshasa()}.xlsx`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setNotice('Rapport des inspections autorisées téléchargé.')
+    } catch (error) {
+      reportError(error)
+    }
+  }
 
   if (!supabase) return <Gate title="Configuration requise">Ajoute VITE_SUPABASE_URL et VITE_SUPABASE_PUBLISHABLE_KEY aux variables d’environnement.</Gate>
   if (verificationToken) return <PublicVerification result={verificationResult} />
@@ -1787,6 +1813,8 @@ export default function App() {
     attachmentHistory={inspectionAttachmentHistory}
     canCreateInspection={canCreateInspection}
     canManageAssignedAppointments={canManageAssignedAppointments}
+    canExportInspections={permissionsVerified && canReadInspections}
+    onExportInspections={exportInspectionReport}
     canManageAttachments={canManageInspectionAttachments}
     canRemoveAttachments={canRemoveInspectionAttachments}
     notice={notice}
@@ -1805,6 +1833,35 @@ export default function App() {
     const l = filtered.map(r => [r.numero, r.nom, r.type, DOSSIER_LABELS[r.dossierStatus], AUTH_LABELS[r.authorizationStatus], r.authorizationReference || r.numAut, r.authorizationIssueDate || r.dateAut, r.authorizationExpiryDate || r.expAut, r.sAut.label, r.dateAgr, r.expAgr, r.sAgr.label, r.tel, r.adresse, r.communes.join('; '), r.dernier, r.totalSacs, r.sAct.label])
     const csv = [h, ...l].map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\n')
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })); a.download = 'pme_autorisees_regedek.csv'; a.click()
+  }
+
+  const exportAdministrativeReport = () => {
+    try {
+      const reportPmes = filtered.map(row => ({ ...row, communes: row.communes.join('; ') }))
+      const responsibleAgentNames = new Map(
+        [...staffUsers, ...inspectionAgents]
+          .filter(agent => agent.user_id && agent.email)
+          .map(agent => [String(agent.user_id), agent.email]),
+      )
+      const sheets = createAdministrativeReportSheets({
+        pmes: reportPmes,
+        appointments: canReadInspections ? inspectionAppointments : [],
+        reports: canReadInspections ? inspections : [],
+        today: todayKinshasa(),
+        generatedAt: new Date(),
+        canReadInspections,
+        responsibleAgentNames,
+      })
+      const url = URL.createObjectURL(createXlsxBlob(sheets))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `rapport-suivi-administratif-pme-${todayKinshasa()}.xlsx`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setNotice(`Rapport administratif téléchargé : ${reportPmes.length.toLocaleString('fr-FR')} PME correspondant aux filtres actifs.`)
+    } catch (error) {
+      reportError(error)
+    }
   }
 
   const exportAllDataExcel = () => {
@@ -1945,7 +2002,7 @@ export default function App() {
     setFStatAut(field === 'fStatAut' ? stat : '')
     setFStatMin(field === 'fStatMin' ? stat : '')
     setFDossierStatus(''); setFAuthorizationStatus('')
-    setQ(''); setFType(''); setFCommune(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false)
+    setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false)
     setTab('pme')
   }
 
@@ -1953,8 +2010,8 @@ export default function App() {
     go('')
     setFIncomplete(true)
   }
-  const goDossier = status => { setFDossierStatus(status); setFAuthorizationStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
-  const goAuthorization = status => { setFAuthorizationStatus(status); setFDossierStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
+  const goDossier = status => { setFDossierStatus(status); setFAuthorizationStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
+  const goAuthorization = status => { setFAuthorizationStatus(status); setFDossierStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
 
   const dossierDashboardCards = [
     { label: 'PME suivies', value: rows.length, onClick: () => goDossier('') },
@@ -2161,6 +2218,8 @@ export default function App() {
             <option value="">Commune</option>
             {communeOptions.map(v => <option key={v} value={v}>{v}</option>)}
           </select>
+          <label>Enregistré du <input aria-label="Enregistrée à partir du" type="date" value={fRegisteredFrom} onChange={e => setFRegisteredFrom(e.target.value)} /></label>
+          <label>Au <input aria-label="Enregistrée jusqu’au" type="date" value={fRegisteredTo} onChange={e => setFRegisteredTo(e.target.value)} /></label>
           <select value={fStatAut} onChange={e => setFStatAut(e.target.value)}>
             <option value="">Échéance historique REGEDEK</option>
             {['Valide', 'À renouveler', 'Expiré', 'Non renseigné', 'À vérifier'].map(s => <option key={s}>{s}</option>)}
@@ -2169,8 +2228,8 @@ export default function App() {
             <option value="">Statut du dossier PME</option>
             {DOSSIER_STATUSES.map(s => <option key={s} value={s}>{DOSSIER_LABELS[s]}</option>)}
           </select>
-          <select aria-label="Statut d'autorisation REGEDEK" value={fAuthorizationStatus} onChange={e => setFAuthorizationStatus(e.target.value)}>
-            <option value="">Décision d'autorisation</option>
+          <select aria-label="Statut de l'autorisation administrative" value={fAuthorizationStatus} onChange={e => setFAuthorizationStatus(e.target.value)}>
+            <option value="">Statut de l’autorisation administrative</option>
             {AUTH_STATUSES.map(s => <option key={s} value={s}>{AUTH_LABELS[s]}</option>)}
           </select>
           <select value={fStatMin} onChange={e => setFStatMin(e.target.value)}>
@@ -2193,6 +2252,7 @@ export default function App() {
           <label className="check"><input type="checkbox" checked={fIncomplete} onChange={e => setFIncomplete(e.target.checked)} /> Dossiers incomplets</label>
           {canCreatePme && <button className="btn" onClick={() => setEdit({ ...VIDE })}>+ Nouvelle PME</button>}
           {hasPermission('reports.read') && <button className="btn sec" onClick={exportCsv}>Exporter CSV</button>}
+          {canReadReports && <button className="btn sec" onClick={exportAdministrativeReport}>Télécharger le rapport Excel</button>}
         </div>
         <Table
           rows={filtered}
@@ -2526,7 +2586,8 @@ function AccessDenied({ notice, onSignOut }) {
 
 function InspectorWorkspace({
   tab, setTab, session, stats, appointments, reports, pmes, history, attachments,
-  attachmentHistory, canCreateInspection, canManageAssignedAppointments, canManageAttachments, canRemoveAttachments,
+  attachmentHistory, canCreateInspection, canManageAssignedAppointments, canExportInspections,
+  onExportInspections, canManageAttachments, canRemoveAttachments,
   notice, onSignOut, onSaveReport, onAssignedStatusChange, onUpload, onOpen, onDownload, onPreview, onRemove,
 }) {
   const nav = [['dash', 'Tableau de bord'], ['inspections', 'Inspection'], ['cfg', 'Réglages']]
@@ -2540,6 +2601,7 @@ function InspectorWorkspace({
   return <div className="inspector-workspace">
     <header className="app-header">
       <Brand compact />
+      {canExportInspections && <button className="btn sec" onClick={onExportInspections}>Télécharger le rapport Excel</button>}
       <button className="btn sec sign-out" onClick={onSignOut}>Se déconnecter</button>
     </header>
     <div className="app-navigation">
@@ -3342,7 +3404,7 @@ const excelColumn = index => {
   return name
 }
 
-const createXlsxBlob = sheets => {
+export const createXlsxBlob = sheets => {
   const encoder = new TextEncoder()
   const crcTable = new Uint32Array(256)
   for (let index = 0; index < 256; index += 1) {
@@ -3361,22 +3423,61 @@ const createXlsxBlob = sheets => {
     for (const part of parts) { result.set(part, offset); offset += part.length }
     return result
   }
+  const statusStyles = new Map([
+    ['En cours de traitement', 2],
+    ['En étude administrative', 3],
+    ["En attente d'inspection", 4],
+    ['En attente d’inspection', 4],
+    ['En attente de signature', 5],
+    ['Autorisé', 6],
+    ['Non conforme', 7],
+    ['Expiré', 8],
+  ])
+  const conditionalStatusRules = [
+    { text: 'En cours de traitement', dxfId: 0 },
+    { text: 'En étude administrative', dxfId: 1 },
+    { text: "En attente d'inspection", dxfId: 2 },
+    { text: 'En attente de signature', dxfId: 3 },
+    { text: 'Autorisé', dxfId: 4 },
+    { text: 'Non conforme', dxfId: 5 },
+    { text: 'Expiré', dxfId: 6 },
+  ]
   const worksheetXml = sheet => {
     const rows = [sheet.headers, ...sheet.rows]
     const rowXml = rows.map((row, rowIndex) => `<row r="${rowIndex + 1}">${row.map((value, columnIndex) => {
       const cell = `${excelColumn(columnIndex)}${rowIndex + 1}`
       if (rowIndex === 0) return `<c r="${cell}" s="1" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`
-      if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${cell}"><v>${value}</v></c>`
-      return `<c r="${cell}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`
+      const style = sheet.statusColumnIndexes?.includes(columnIndex) ? statusStyles.get(String(value)) : null
+      const styleAttribute = style ? ` s="${style}"` : ''
+      if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${cell}"${styleAttribute}><v>${value}</v></c>`
+      return `<c r="${cell}"${styleAttribute} t="inlineStr"><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`
     }).join('')}</row>`).join('')
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>${rowXml}</sheetData></worksheet>`
+    const lastRow = rows.length
+    const lastColumn = excelColumn(Math.max(0, sheet.headers.length - 1))
+    const columnCount = rows.reduce((max, row) => Math.max(max, row.length), sheet.headers.length)
+    const widths = Array.from({ length: columnCount }, (_, index) => {
+      if (sheet.widths?.[index]) return sheet.widths[index]
+      const longest = rows.slice(0, 101).reduce((max, row) => Math.max(max, String(row[index] ?? '').length), 10)
+      return Math.min(50, Math.max(12, longest + 2))
+    })
+    const columnsXml = widths.length
+      ? `<cols>${widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('')}</cols>`
+      : ''
+    const autoFilterXml = sheet.autoFilter === false ? '' : `<autoFilter ref="A1:${lastColumn}${lastRow}"/>`
+    const conditionalFormattingXml = (sheet.statusColumnIndexes || []).map(columnIndex => {
+      if (lastRow < 2) return ''
+      const column = excelColumn(columnIndex)
+      const rules = conditionalStatusRules.map((rule, index) => `<cfRule type="containsText" dxfId="${rule.dxfId}" priority="${index + 1}" operator="containsText" text="${xmlEscape(rule.text)}"><formula>NOT(ISERROR(SEARCH("${xmlEscape(rule.text)}",${column}2)))</formula></cfRule>`).join('')
+      return `<conditionalFormatting sqref="${column}2:${column}${lastRow}">${rules}</conditionalFormatting>`
+    }).join('')
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${columnsXml}<sheetData>${rowXml}</sheetData>${autoFilterXml}${conditionalFormattingXml}</worksheet>`
   }
   const files = [
     { name: '[Content_Types].xml', text: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>` },
     { name: '_rels/.rels', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
     { name: 'xl/workbook.xml', text: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sheet, index) => `<sheet name="${xmlEscape(sheet.name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('')}</sheets></workbook>` },
     { name: 'xl/_rels/workbook.xml.rels', text: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
-    { name: 'xl/styles.xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF183C63"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs></styleSheet>' },
+    { name: 'xl/styles.xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="10"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF183C63"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF2CC"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9EAF7"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFCE4D6"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE4DFEC"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9EAD3"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF4CCCC"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9D9D9"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="9"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="5" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="6" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="7" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="8" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="9" borderId="0" xfId="0" applyFill="1"/></cellXfs><dxfs count="7"><dxf><fill><patternFill patternType="solid"><fgColor rgb="FFFFF2CC"/></patternFill></fill></dxf><dxf><fill><patternFill patternType="solid"><fgColor rgb="FFD9EAF7"/></patternFill></fill></dxf><dxf><fill><patternFill patternType="solid"><fgColor rgb="FFFCE4D6"/></patternFill></fill></dxf><dxf><fill><patternFill patternType="solid"><fgColor rgb="FFE4DFEC"/></patternFill></fill></dxf><dxf><fill><patternFill patternType="solid"><fgColor rgb="FFD9EAD3"/></patternFill></fill></dxf><dxf><fill><patternFill patternType="solid"><fgColor rgb="FFF4CCCC"/></patternFill></fill></dxf><dxf><fill><patternFill patternType="solid"><fgColor rgb="FFD9D9D9"/></patternFill></fill></dxf></dxfs></styleSheet>' },
     ...sheets.map((sheet, index) => ({ name: `xl/worksheets/sheet${index + 1}.xml`, text: worksheetXml(sheet) })),
   ]
   const localParts = []
