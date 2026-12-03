@@ -2046,13 +2046,13 @@ export default function App() {
   return (<>
     <header className="app-header">
       <Brand compact />
-      {!inspectionOnlyAgent && canExportAllData && <button className="btn sec" onClick={exportAllDataExcel}>Télécharger toutes les données Excel</button>}
-      {!inspectionOnlyAgent && <a className="btn sec" href="/terrain">Interface terrain</a>}
+      {!inspectionOnlyRole && canExportAllData && <button className="btn sec" onClick={exportAllDataExcel}>Télécharger toutes les données Excel</button>}
+      {!inspectionOnlyRole && <a className="btn sec" href="/terrain">Interface terrain</a>}
       {session && <button className="btn sec sign-out" onClick={signOut}>Se déconnecter</button>}
     </header>
     <div className="app-navigation">
       <nav aria-label="Navigation principale">
-        {(inspectionOnlyAgent
+        {(inspectionOnlyRole
           ? [['inspections', 'Inspections PME']]
           : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
           <button key={k} className={activeTab === k ? 'on' : ''} onClick={() => { setTab(k); if (k === 'activity') setUnreadActivityCount(0); if (k !== 'pme') { setFStatAut(''); setFStatMin('') } }}>
