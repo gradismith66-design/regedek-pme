@@ -6,6 +6,7 @@ import { COMMUNES_KINSHASA, parseCommunes } from './communes.js'
 import {
   createAdministrativeReportSheets,
   createInspectionReportSheets,
+  getAdministrativeAuthorizationStatus,
   matchesAdministrativeAuthorizationStatus,
 } from './administrativeReport.js'
 import './inspection.css'
@@ -1186,13 +1187,7 @@ export default function App() {
   const summaryRows = pmes.map(pme => {
     const moratorium = moratoriumByPme.get(pme.id) || null
     const moratoriumStatus = getMoratoriumStatus(moratorium, moratoriumToday)
-    const authorizationStatus = isAuthorizationExpired(pme.authorizationStatus, pme.authorizationExpiryDate)
-      ? 'EXPIRE'
-      : pme.authorizationStatus === 'AUTORISE'
-        ? 'AUTORISE'
-        : pme.authorizationStatus === 'NON_CONFORME'
-          ? 'NON_CONFORME'
-          : 'EN_ATTENTE'
+    const authorizationStatus = getAdministrativeAuthorizationStatus(pme, moratoriumToday)
     const annualTrashBags = achats.filter(purchase => {
       if (purchase.pmeId !== pme.id || purchase.status !== 'VALIDE' || !isTrashBagPurchase(purchase)) return false
       const purchaseYear = Number(String(purchase.date || '').slice(0, 4))
@@ -2061,7 +2056,7 @@ export default function App() {
   const activityDashboardCards = dashboardActivityByStaff.map(item => ({ label: item.label, value: item.value }))
   const summaryExportData = filteredSummaryRows.map(row => [
     row.pme.nom,
-    ({ AUTORISE: 'Autorisée', EN_ATTENTE: 'En attente', EXPIRE: 'Expirée', NON_CONFORME: 'Non autorisée' })[row.authorizationStatus],
+    AUTH_LABELS[row.authorizationStatus] || row.authorizationStatus || 'Non renseigné',
     MORATORIUM_STATUS_LABELS[row.moratoriumStatus.code],
     row.moratoriumStatus.daysRemaining,
     row.moratorium?.expiresOn || '',
@@ -2306,9 +2301,9 @@ export default function App() {
         {moratoriumNotice && <p role="status" className="notice">{moratoriumNotice}</p>}
         <div className="bar filters summary-filters">
           <input aria-label="Rechercher une PME" placeholder="Rechercher par nom de PME" value={summaryQuery} onChange={event => setSummaryQuery(event.target.value)} />
-          <select aria-label="Filtrer par statut d’autorisation" value={summaryAuthorizationFilter} onChange={event => setSummaryAuthorizationFilter(event.target.value)}>
+          <select aria-label="Filtrer par statut de l’autorisation administrative" value={summaryAuthorizationFilter} onChange={event => setSummaryAuthorizationFilter(event.target.value)}>
             <option value="">Tous les statuts d’autorisation</option>
-            <option value="AUTORISE">Autorisée</option><option value="EN_ATTENTE">En attente</option><option value="EXPIRE">Expirée</option><option value="NON_CONFORME">Non autorisée</option>
+            {AUTH_STATUSES.map(status => <option key={status} value={status}>{AUTH_LABELS[status]}</option>)}
           </select>
           <select aria-label="Filtrer par statut du moratoire" value={summaryMoratoriumFilter} disabled={!moratoriaAvailable} onChange={event => setSummaryMoratoriumFilter(event.target.value)}>
             <option value="">Tous les statuts du moratoire</option>
@@ -2324,7 +2319,7 @@ export default function App() {
           <thead><tr><th>Nom de la PME</th><th>Statut de l’autorisation</th><th>Statut du moratoire</th><th><button className="table-sort" onClick={() => sortSummaryBy('expiry')}>Jours restants · expiration</button></th><th><button className="table-sort" onClick={() => sortSummaryBy('bags')}>Sacs achetés en {summaryYear}</button></th><th>Total en CDF</th><th>Équivalent USD</th><th>Actions</th></tr></thead>
           <tbody>{filteredSummaryRows.map(row => <tr key={row.pme.id}>
             <td><button className="summary-company-link" onClick={() => setDetail(row.pme)}>{row.pme.nom}</button></td>
-            <td><Tag s={{ label: ({ AUTORISE: 'Autorisée', EN_ATTENTE: 'En attente', EXPIRE: 'Expirée', NON_CONFORME: 'Non autorisée' })[row.authorizationStatus], cls: ({ AUTORISE: 'vert', EN_ATTENTE: 'orange', EXPIRE: 'rouge', NON_CONFORME: 'rouge' })[row.authorizationStatus] }} /></td>
+            <td><Tag s={{ label: AUTH_LABELS[row.authorizationStatus] || row.authorizationStatus || 'Non renseigné', cls: AUTH_COLORS[row.authorizationStatus] || 'gris' }} /></td>
             <td>{moratoriaAvailable ? <><Tag s={{ label: MORATORIUM_STATUS_LABELS[row.moratoriumStatus.code], cls: MORATORIUM_STATUS_COLORS[row.moratoriumStatus.code] }} />{row.moratorium && <small className="summary-date">Du {fmt(row.moratorium.startsOn)} au {fmt(row.moratorium.expiresOn)}</small>}</> : 'Indisponible'}</td>
             <td>{!moratoriaAvailable ? '—' : !row.moratorium ? '—' : row.moratoriumStatus.daysRemaining < 0 ? `Expiré depuis ${Math.abs(row.moratoriumStatus.daysRemaining)} j` : row.moratoriumStatus.code === 'upcoming' ? `Débute dans ${row.moratoriumStatus.daysUntilStart} j` : `${row.moratoriumStatus.daysRemaining} j`}</td>
             <td>{row.trashBagQuantity.toLocaleString('fr-FR')}</td>
