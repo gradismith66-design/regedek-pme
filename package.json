@@ -6,16 +6,22 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:offline": "vitest run src/offlineStore.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.119.0",
+    "lucide-react": "^1.82.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "6.2.1",
-    "vite": "8.3.7"
+    "fake-indexeddb": "^6.2.8",
+    "vite": "8.3.7",
+    "vitest": "^5.1.2"
   }
 }

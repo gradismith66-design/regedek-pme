@@ -60,7 +60,7 @@ Deno.serve(async (request) => {
   if (payload.action !== "invite" || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return json({ error: "Action ou adresse e-mail invalide." }, 400);
   }
-  if (!role || !["agent", "reader", "custom"].includes(role)) {
+  if (!role || !["agent", "inspecteur", "reader", "custom"].includes(role)) {
     return json({ error: "Rôle d’invitation invalide." }, 400);
   }
   if (email === "gradismith66@gmail.com") {

@@ -1,0 +1,58 @@
+{
+  "expo": {
+    "name": "REGEDEK PME",
+    "slug": "regedek-pme-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "regedekpme",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#f5f6f1",
+    "ios": {
+      "bundleIdentifier": "cd.regedek.pme",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "cd.regedek.pme",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#173c2b",
+        "foregroundImage": "./assets/images/android-icon-foreground.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "androidStatusBar": {
+      "backgroundColor": "#173c2b",
+      "barStyle": "light-content"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "static",
+      "favicon": "./assets/images/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "REGEDEK PME accède aux photos choisies pour joindre une pièce à une inspection.",
+          "cameraPermission": "REGEDEK PME utilise l’appareil photo uniquement lorsque tu prends une pièce d’inspection en photo.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#f5f6f1"
+        }
+      ],
+      "expo-sharing"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

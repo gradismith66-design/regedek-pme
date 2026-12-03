@@ -1,4 +1,9 @@
 const DAY = 86400000
+export const DOSSIER_STATUSES = ['DOSSIER_NON_SOUMIS', 'DOSSIER_RECU', 'DOSSIER_INCOMPLET', 'DOCUMENTS_MANQUANTS', 'EN_COURS_DE_VERIFICATION', 'DOSSIER_COMPLET', 'VALIDE_ADMINISTRATIVEMENT', 'REJETE_ADMINISTRATIVEMENT']
+export const AUTH_STATUSES = ['EXPIRE', 'EN_ETUDE_ADMINISTRATIVE', 'EN_ATTENTE_INSPECTION', 'EN_ATTENTE_SIGNATURE', 'AUTORISE', 'NON_CONFORME']
+export const DOSSIER_LABELS = { DOSSIER_NON_SOUMIS: 'Dossier non soumis', DOSSIER_RECU: 'Dossier reçu', DOSSIER_INCOMPLET: 'Dossier incomplet', DOCUMENTS_MANQUANTS: 'Documents manquants', EN_COURS_DE_VERIFICATION: 'En cours de vérification', DOSSIER_COMPLET: 'Dossier complet', VALIDE_ADMINISTRATIVEMENT: 'Validé administrativement', REJETE_ADMINISTRATIVEMENT: 'Rejeté administrativement' }
+export const AUTH_LABELS = { EXPIRE: 'Expiré', EN_ETUDE_ADMINISTRATIVE: 'En étude administrative', EN_ATTENTE_INSPECTION: "En attente d'inspection", EN_ATTENTE_SIGNATURE: 'En attente de signature', AUTORISE: 'Autorisé', NON_CONFORME: 'Non conforme' }
+
 const dateOnlyUtc = (value) => {
   if (!value) return null
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)

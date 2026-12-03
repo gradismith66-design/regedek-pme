@@ -1,6 +1,15 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './supabase.js'
-import { statutExp, statutActivite } from './status.js'
+import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
+import { isInspectionOnlyRole } from './inspectionAgents.js'
+import {
+  getOfflineSummary,
+  purgePrivateOfflineData,
+  quarantineUserOfflineOperations,
+  releaseQuarantinedOfflineOperations,
+} from './offlineStore.js'
+import { syncPendingOfflineOperations } from './offlineSync.js'
+const TerrainApp = lazy(() => import('./Terrain.jsx'))
 
 const Tag = ({ s }) => <span className={`tag ${s.cls}`}>{s.label}</span>
 const fmt = (d) => d ? d.split('-').reverse().join('/') : '—'
@@ -12,17 +21,11 @@ const localDateTimeInput = value => {
 const normalize = (v) => (v ?? '').toString().trim()
 const supabaseProjectHost = import.meta.env.VITE_SUPABASE_URL?.match(/^https?:\/\/([^/]+)/)?.[1] || 'inconnu'
 const FIRST_ADMIN_EMAIL = 'gradismith66@gmail.com'
-const SUPER_ADMIN_EMAILS = ['gradismith66@gmail.com', 'ootshudy@tuta.io']
-const INSPECTION_AGENT_EMAIL = 'moyelac@gmail.com'
-const DOSSIER_STATUSES = ['DOSSIER_NON_SOUMIS', 'DOSSIER_RECU', 'DOSSIER_INCOMPLET', 'DOCUMENTS_MANQUANTS', 'EN_COURS_DE_VERIFICATION', 'DOSSIER_COMPLET', 'VALIDE_ADMINISTRATIVEMENT', 'REJETE_ADMINISTRATIVEMENT']
-const AUTH_STATUSES = ['EXPIRE', 'EN_ETUDE_ADMINISTRATIVE', 'EN_ATTENTE_INSPECTION', 'EN_ATTENTE_SIGNATURE', 'AUTORISE', 'NON_CONFORME']
 const INSPECTION_APPOINTMENT_STATUSES = ['PLANIFIEE', 'EFFECTUEE', 'REPORTEE', 'ANNULEE']
 const INSPECTION_APPOINTMENT_LABELS = { PLANIFIEE: 'Planifiée', EFFECTUEE: 'Effectuée', REPORTEE: 'Reportée', ANNULEE: 'Annulée' }
 const PHYSICAL_DOCUMENT_STATUSES = ['ATTENDU', 'PRESENTE', 'MANQUANT', 'NON_CONFORME']
 const PHYSICAL_DOCUMENT_LABELS = { ATTENDU: 'Attendu', PRESENTE: 'Présenté', MANQUANT: 'Manquant', NON_CONFORME: 'Non conforme' }
 const PHYSICAL_DOCUMENT_SUGGESTIONS = ['Documents administratifs', 'Pièce d’identité du représentant', 'RCCM', 'Document d’autorisation', 'Agrément']
-const DOSSIER_LABELS = { DOSSIER_NON_SOUMIS: 'Dossier non soumis', DOSSIER_RECU: 'Dossier reçu', DOSSIER_INCOMPLET: 'Dossier incomplet', DOCUMENTS_MANQUANTS: 'Documents manquants', EN_COURS_DE_VERIFICATION: 'En cours de vérification', DOSSIER_COMPLET: 'Dossier complet', VALIDE_ADMINISTRATIVEMENT: 'Validé administrativement', REJETE_ADMINISTRATIVEMENT: 'Rejeté administrativement' }
-const AUTH_LABELS = { EXPIRE: 'Expiré', EN_ETUDE_ADMINISTRATIVE: 'En étude administrative', EN_ATTENTE_INSPECTION: "En attente d'inspection", EN_ATTENTE_SIGNATURE: 'En attente de signature', AUTORISE: 'Autorisé', NON_CONFORME: 'Non conforme' }
 const DOSSIER_COLORS = { DOSSIER_NON_SOUMIS: 'gris', DOSSIER_RECU: 'bleu', DOSSIER_INCOMPLET: 'orange', DOCUMENTS_MANQUANTS: 'rouge-clair', EN_COURS_DE_VERIFICATION: 'violet', DOSSIER_COMPLET: 'bleu-fonce', VALIDE_ADMINISTRATIVEMENT: 'vert', REJETE_ADMINISTRATIVEMENT: 'rouge' }
 const AUTH_COLORS = { EXPIRE: 'rouge', EN_ETUDE_ADMINISTRATIVE: 'bleu', EN_ATTENTE_INSPECTION: 'orange', EN_ATTENTE_SIGNATURE: 'violet', AUTORISE: 'vert', NON_CONFORME: 'rouge' }
 const MORATORIUM_WARNING_DAYS = 15
@@ -220,15 +223,10 @@ const toPme = (p) => ({
   verificationToken: p.authorization_verification_token, archivedAt: p.archived_at,
 })
 const toDocument = d => ({ id: d.id, pmeId: d.pme_id, name: d.document_name, required: d.is_required, status: d.status, path: d.storage_path, filename: d.original_filename, mime: d.mime_type, size: d.file_size, observations: d.observations, rejectionReason: d.rejection_reason, createdAt: d.created_at, updatedAt: d.updated_at })
-const canAccessInspectionsForUser = (role, email) => {
-  const normalizedEmail = email?.trim().toLowerCase()
-  return (role === 'admin' && SUPER_ADMIN_EMAILS.includes(normalizedEmail))
-    || (role === 'agent' && normalizedEmail === INSPECTION_AGENT_EMAIL)
-}
-const toInspection = x => ({ id: x.id, pmeId: x.pme_id, result: x.result, observations: x.observations, date: x.inspection_date, inspectorId: x.inspector_id, inspectorName: x.inspector_name, createdAt: x.created_at })
+const toInspection = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, result: x.result, observations: x.observations, date: x.inspection_date, inspectorId: x.inspector_id, inspectorName: x.inspector_name, createdAt: x.created_at })
 const toAppointment = x => ({ id: x.id, pmeId: x.pme_id, scheduledAt: x.scheduled_at, location: x.location, inspectorId: x.inspector_id, inspectorName: x.inspector_name, instructions: x.instructions, status: x.status, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
 const toInspectionAttachment = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, reportId: x.report_id, path: x.storage_path, fileName: x.file_name, mimeType: x.mime_type, fileSize: x.file_size, uploadedBy: x.uploaded_by, uploadedAt: x.uploaded_at, isActive: x.is_active })
-const toPhysicalInspectionDocument = x => ({ id: x.id, pmeId: x.pme_id, name: x.document_name, expected: x.is_expected, status: x.status, observations: x.observations, checkedAt: x.checked_at, checkedBy: x.checked_by, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
+const toPhysicalInspectionDocument = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, name: x.document_name, expected: x.is_expected, status: x.status, observations: x.observations, checkedAt: x.checked_at, checkedBy: x.checked_by, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
 const toHistory = h => ({ ...h, actor: h.actor_id })
 const toAchat = (a) => ({
   id: a.id, pmeId: a.pme_id, date: a.date, qte: a.qte, detail: a.detail || [],
@@ -396,9 +394,14 @@ function TrendBarChart({ title, data, format = value => value.toLocaleString('fr
 }
 
 export default function App() {
+  const isTerrainRoute = window.location.pathname.replace(/\/+$/, '') === '/terrain'
   const [session, setSession] = useState(undefined)
+  const [networkAvailable, setNetworkAvailable] = useState(navigator.onLine)
+  const [accessRefreshRevision, setAccessRefreshRevision] = useState(0)
+  const sessionRef = useRef(null)
   const [role, setRole] = useState(null)
   const [permissions, setPermissions] = useState([])
+  const [permissionsVerified, setPermissionsVerified] = useState(false)
   const [dataReady, setDataReady] = useState(false)
   const [accessError, setAccessError] = useState('')
   const [bootstrapAvailable, setBootstrapAvailable] = useState(null)
@@ -413,11 +416,13 @@ export default function App() {
   const [documents, setDocuments] = useState([])
   const [inspections, setInspections] = useState([])
   const [inspectionAppointments, setInspectionAppointments] = useState([])
+  const [inspectionAgents, setInspectionAgents] = useState([])
   const [inspectionAppointmentHistory, setInspectionAppointmentHistory] = useState([])
   const [physicalInspectionDocuments, setPhysicalInspectionDocuments] = useState([])
   const [inspectionDocumentHistory, setInspectionDocumentHistory] = useState([])
   const [inspectionAttachments, setInspectionAttachments] = useState([])
   const [inspectionAttachmentHistory, setInspectionAttachmentHistory] = useState([])
+  const [inspectorDashboardStats, setInspectorDashboardStats] = useState(null)
   const [dossierHistory, setDossierHistory] = useState([])
   const [authorizationHistory, setAuthorizationHistory] = useState([])
   const [verificationResult, setVerificationResult] = useState(undefined)
@@ -459,6 +464,8 @@ export default function App() {
   const [achatFor, setAchatFor] = useState(null)
   const [detail, setDetail] = useState(null)
   const [staffUsers, setStaffUsers] = useState([])
+  const [readerAssignments, setReaderAssignments] = useState([])
+  const [readerAssignmentAudit, setReaderAssignmentAudit] = useState([])
   const [staffUsersBusy, setStaffUsersBusy] = useState(false)
   const [activityRows, setActivityRows] = useState([])
   const [recentActivities, setRecentActivities] = useState([])
@@ -470,20 +477,91 @@ export default function App() {
   activityEntitiesRef.current = { pmes: [...pmes, ...archivedPmes], achats }
 
   useEffect(() => {
+    const updateNetwork = () => {
+      setNetworkAvailable(navigator.onLine)
+      if (!navigator.onLine) {
+        purgePrivateOfflineData(sessionRef.current?.user?.id).catch(error => {
+          console.error('Échec de la purge des copies privées hors connexion.', error)
+          setNotice(`Les copies privées locales n’ont pas pu être purgées : ${error.message}`)
+        })
+        if (!isTerrainRoute) {
+          setPmes([]); setArchivedPmes([]); setAchats([]); setDocuments([]); setInspections([])
+          setInspectionAppointments([]); setInspectionAppointmentHistory([])
+          setPhysicalInspectionDocuments([]); setInspectionDocumentHistory([])
+          setInspectionAttachments([]); setInspectionAttachmentHistory([])
+          setDossierHistory([]); setAuthorizationHistory([]); setMoratoria([])
+          setDashboardActivities([]); setActivityRows([]); setRecentActivities([])
+          setStaffUsers([]); setReaderAssignments([]); setReaderAssignmentAudit([])
+          setEdit(null); setAchatFor(null); setDetail(null)
+          setMoratoriumFormOpen(false); setMoratoriumHistoryPme(null)
+          setNotice('Connexion perdue : les données privées et les formulaires ont été masqués jusqu’à une nouvelle vérification serveur.')
+        }
+      }
+    }
+    window.addEventListener('online', updateNetwork)
+    window.addEventListener('offline', updateNetwork)
+    updateNetwork()
+    return () => {
+      window.removeEventListener('online', updateNetwork)
+      window.removeEventListener('offline', updateNetwork)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isTerrainRoute || networkAvailable || !session?.user?.id) return
+    purgePrivateOfflineData(session.user.id).catch(error => {
+      console.error('Échec de la purge des copies privées locales au chargement hors connexion.', error)
+      setNotice(`Les copies privées locales n’ont pas pu être purgées : ${error.message}`)
+    })
+  }, [isTerrainRoute, networkAvailable, session?.user?.id])
+
+  useEffect(() => {
+    const revalidateOnResume = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        setAccessRefreshRevision(revision => revision + 1)
+      }
+    }
+    document.addEventListener('visibilitychange', revalidateOnResume)
+    return () => document.removeEventListener('visibilitychange', revalidateOnResume)
+  }, [])
+
+  useEffect(() => {
     if (!supabase) return
     let active = true
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true)
+      if (isTerrainRoute && event === 'TOKEN_REFRESHED') {
+        setAccessRefreshRevision(revision => revision + 1)
+      }
+      const previousUserId = sessionRef.current?.user?.id
+      const nextUserId = nextSession?.user?.id
+      if (previousUserId && (event === 'SIGNED_OUT' || nextUserId !== previousUserId)) {
+        Promise.all([
+          quarantineUserOfflineOperations(previousUserId),
+          purgePrivateOfflineData(previousUserId),
+        ]).catch(error => {
+          console.error('Impossible de protéger les données terrain locales après la déconnexion.', error)
+          setAuthNotice(`Les données locales n’ont pas pu être sécurisées : ${error.message}`)
+        })
+      }
+      sessionRef.current = nextSession
       setSession(nextSession)
     })
-    Promise.all([supabase.auth.getSession(), supabase.rpc('admin_bootstrap_available')])
-      .then(([sessionResult, bootstrapResult]) => {
+    supabase.auth.getSession()
+      .then(sessionResult => {
         if (!active) return
         if (sessionResult.error) setAuthNotice(`Impossible de charger la session : ${sessionResult.error.message}`)
+        sessionRef.current = sessionResult.data?.session ?? null
         setSession(sessionResult.data?.session ?? null)
+        return supabase.rpc('admin_bootstrap_available')
+      })
+      .then(bootstrapResult => {
+        if (!active || !bootstrapResult) return
         if (bootstrapResult.error) {
           setBootstrapAvailable(false)
-          setAuthNotice(`Initialisation admin indisponible : ${bootstrapResult.error.message}. Vérifie que les migrations REGEDEK PME sont appliquées sur le projet Supabase configuré.`)
+          if (!sessionRef.current) {
+            setAuthNotice(`Initialisation admin indisponible : ${bootstrapResult.error.message}. Vérifie que les migrations REGEDEK PME sont appliquées sur le projet Supabase configuré.`)
+          }
         } else {
           setBootstrapAvailable(Boolean(bootstrapResult.data))
         }
@@ -491,8 +569,10 @@ export default function App() {
       .catch(error => {
         if (!active) return
         setBootstrapAvailable(false)
-        setSession(null)
-        setAuthNotice(`Impossible de joindre Supabase : ${error.message}`)
+        if (!sessionRef.current) {
+          setSession(null)
+          setAuthNotice(`Impossible de joindre Supabase : ${error.message}`)
+        }
       })
     return () => { active = false; subscription.unsubscribe() }
   }, [])
@@ -512,10 +592,27 @@ export default function App() {
   useEffect(() => {
     if (!supabase || session === undefined) return
     let cancelled = false
-    setDataReady(false); setRole(null); setAccessError(''); setNotice(''); setMoratoria([]); setMoratoriaAvailable(true)
+    setDataReady(false); setRole(null); setPermissions([]); setPermissionsVerified(false); setAccessError(''); setNotice(''); setMoratoria([]); setMoratoriaAvailable(true)
+    setPmes([]); setArchivedPmes([]); setAchats([]); setDocuments([]); setInspections([]); setInspectionAppointments([])
+    setInspectionAgents([])
+    setInspectionAppointmentHistory([]); setPhysicalInspectionDocuments([]); setInspectionDocumentHistory([])
+    setInspectionAttachments([]); setInspectionAttachmentHistory([]); setDossierHistory([]); setAuthorizationHistory([])
+    setInspectorDashboardStats(null)
+    setStaffUsers([]); setReaderAssignments([]); setReaderAssignmentAudit([])
     const load = async () => {
       if (!session) {
         setRole(null); setPermissions([]); setPmes([]); setArchivedPmes([]); setAchats([]); setDataReady(true)
+        return
+      }
+      if (isTerrainRoute && !networkAvailable) {
+        setRole('offline')
+        setPermissions([])
+        setPermissionsVerified(false)
+        setPmes([]); setArchivedPmes([]); setAchats([])
+        setMoratoria([]); setDocuments([]); setInspections([]); setInspectionAppointments([])
+        setInspectionAppointmentHistory([]); setPhysicalInspectionDocuments([]); setInspectionDocumentHistory([])
+        setInspectionAttachments([]); setInspectionAttachmentHistory([]); setDossierHistory([]); setAuthorizationHistory([])
+        setDataReady(true)
         return
       }
 
@@ -544,13 +641,88 @@ export default function App() {
       }
       const { data: currentPermissions, error: permissionError } = await supabase.rpc('my_permissions')
       if (permissionError) throw permissionError
-      if (!currentPermissions?.length) {
+      try {
+        await purgePrivateOfflineData(session.user.id)
+      } catch (error) {
+        setNotice(`Les anciennes copies PME et documents n’ont pas pu être purgées : ${error.message}`)
+      }
+      if (currentPermissions?.includes('inspection.create')) {
+        try {
+          await releaseQuarantinedOfflineOperations(session.user.id)
+        } catch (error) {
+          setNotice(`Les brouillons en quarantaine n’ont pas pu être réactivés : ${error.message}`)
+        }
+      }
+      setPermissionsVerified(true)
+      if (nextRole === 'disabled') {
         if (cancelled) return
-        setRole(nextRole); setPermissions([]); setPmes([]); setArchivedPmes([]); setAchats([]); setDataReady(true)
+        setRole(null); setPermissions([]); setPmes([]); setArchivedPmes([]); setAchats([]); setDataReady(true)
         return
       }
-
-      const inspectionAccess = canAccessInspectionsForUser(nextRole, session.user.email)
+      if (!currentPermissions?.length) {
+        try {
+          await quarantineUserOfflineOperations(session.user.id)
+        } catch (error) {
+          setAuthNotice(`Les opérations locales n’ont pas pu être mises en quarantaine : ${error.message}`)
+        }
+        if (cancelled) return
+        setRole(null); setPermissions([]); setPmes([]); setArchivedPmes([]); setAchats([]); setDataReady(true)
+        return
+      }
+      if (nextRole === 'inspecteur' && !isTerrainRoute) {
+        const [
+          assignedPmesResult,
+          statsResult,
+          inspectionRows,
+          appointmentRows,
+          appointmentHistoryRows,
+          physicalDocumentRows,
+          physicalDocumentHistoryRows,
+          attachmentRows,
+          attachmentHistoryRows,
+        ] = await Promise.all([
+          supabase.rpc('inspector_assigned_pmes'),
+          supabase.rpc('inspector_dashboard_stats'),
+          fetchAll('pme_inspection_reports', 'inspection_date', false),
+          fetchAll('pme_inspection_appointments', 'scheduled_at', false),
+          fetchAll('pme_inspection_appointment_history', 'created_at', false),
+          fetchAll('pme_physical_inspection_documents', 'created_at', false),
+          fetchAll('pme_physical_inspection_document_history', 'created_at', false),
+          fetchAll('pme_inspection_attachments', 'uploaded_at', false),
+          fetchAll('pme_inspection_attachment_history', 'created_at', false),
+        ])
+        if (assignedPmesResult.error) throw assignedPmesResult.error
+        if (statsResult.error) throw statsResult.error
+        if (cancelled) return
+        const assignedPmes = (assignedPmesResult.data || []).map(pme => ({
+          ...toPme(pme),
+          numero: String(pme.numero ?? pme.id),
+          archivedAt: null,
+        }))
+        setRole(nextRole); setPermissions(currentPermissions); setPmes(assignedPmes); setArchivedPmes([])
+        setAchats([]); setMoratoria([]); setDocuments([])
+        setInspections(inspectionRows.map(toInspection))
+        setInspectionAppointments(appointmentRows.map(toAppointment))
+        setInspectionAppointmentHistory(appointmentHistoryRows)
+        setPhysicalInspectionDocuments(physicalDocumentRows.map(toPhysicalInspectionDocument))
+        setInspectionDocumentHistory(physicalDocumentHistoryRows)
+        setInspectionAttachments(attachmentRows.map(toInspectionAttachment))
+        setInspectionAttachmentHistory(attachmentHistoryRows)
+        setDossierHistory([]); setAuthorizationHistory([])
+        setInspectorDashboardStats(Array.isArray(statsResult.data) ? statsResult.data[0] || null : statsResult.data)
+        setDataReady(true)
+        return
+      }
+      if (isTerrainRoute) {
+        if (cancelled) return
+        setRole(nextRole); setPermissions(currentPermissions || []); setPmes([]); setArchivedPmes([]); setAchats([])
+        setMoratoria([]); setDocuments([]); setInspections([]); setInspectionAppointments([])
+        setInspectionAppointmentHistory([]); setPhysicalInspectionDocuments([]); setInspectionDocumentHistory([])
+        setInspectionAttachments([]); setInspectionAttachmentHistory([]); setDossierHistory([]); setAuthorizationHistory([])
+        setDataReady(true)
+        return
+      }
+      const inspectionAccess = currentPermissions?.includes('inspection.read')
       const [pmeRows, achatRows, settingsResult, documentRows, dossierRows, authorizationRows, inspectionRows, appointmentRows, appointmentHistoryRows, physicalDocumentRows, physicalDocumentHistoryRows, attachmentRows, attachmentHistoryRows] = await Promise.all([
         fetchAll('pmes', 'id'),
         fetchAll('achats', 'date', false),
@@ -586,9 +758,18 @@ export default function App() {
         Object.prototype.hasOwnProperty.call(settings, 'taux_cdf_par_usd'),
       ); setDataReady(true)
     }
-    load().catch(error => { if (!cancelled) { setAccessError(error.message); setDataReady(true) } })
+    load().catch(async error => {
+      if (cancelled) return
+      if (isTerrainRoute && !navigator.onLine) {
+        setNetworkAvailable(false)
+        return
+      }
+      setAccessError(error.message)
+      setPermissionsVerified(false)
+      setDataReady(true)
+    })
     return () => { cancelled = true }
-  }, [session?.user?.id, session === null])
+  }, [session?.user?.id, session === null, networkAvailable, accessRefreshRevision])
 
   const signIn = async ({ email, password }) => {
     setAuthBusy(true); setAuthNotice('')
@@ -629,7 +810,23 @@ export default function App() {
   }
   const signOut = async () => {
     setAuthNotice('')
-    await supabase.auth.signOut()
+    try {
+      const summary = await getOfflineSummary(session?.user?.id)
+      if (summary.operations > 0) {
+        const accepted = window.confirm(
+          `${summary.operations} opération(s) terrain non synchronisée(s) et ${summary.photos} pièce(s) jointe(s) resteront conservées sur cet appareil, mises en quarantaine et non chiffrées. Elles ne seront réactivées qu’après une nouvelle connexion au même compte et une revalidation serveur. Continuer la déconnexion ?`,
+        )
+        if (!accepted) return
+      }
+      await quarantineUserOfflineOperations(session?.user?.id)
+      await purgePrivateOfflineData(session?.user?.id)
+    } catch (error) {
+      setAuthNotice(`Les données terrain locales n’ont pas pu être sécurisées : ${error.message}`)
+      console.error('Échec de la protection des données terrain locales.', error)
+      return
+    }
+    const { error } = await supabase.auth.signOut()
+    if (error) setAuthNotice(`Déconnexion impossible : ${error.message}`)
   }
 
   const hasPermission = permission => permissions.includes(permission)
@@ -645,13 +842,25 @@ export default function App() {
   const canManageAuthorization = hasPermission('pme.authorization.manage')
   const canArchivePme = role === 'admin' && hasPermission('pme.archive')
   const canDeletePme = role === 'admin' && hasPermission('pme.delete')
-  const canAccessInspections = canAccessInspectionsForUser(role, session?.user?.email)
-  const canCreateInspection = canAccessInspections && hasPermission('inspection.create')
-  const canReadInspections = canAccessInspections && hasPermission('inspection.read')
-  const canScheduleInspections = canAccessInspections && hasPermission('inspection.schedule')
-  const canUpdateInspections = canAccessInspections && hasPermission('inspection.update')
-  const canManagePhysicalInspectionDocuments = canAccessInspections && hasPermission('inspection.documents.manage')
-  const canManageInspectionAttachments = canAccessInspections && hasPermission('inspection.schedule')
+  const canAccessInspections = permissionsVerified && networkAvailable && [
+    'inspection.read',
+    'inspection.create',
+    'inspection.schedule',
+    'inspection.update',
+    'inspection.documents.manage',
+  ].some(hasPermission)
+  const canCreateInspection = permissionsVerified && networkAvailable && hasPermission('inspection.create')
+  const canReadInspections = permissionsVerified && networkAvailable && hasPermission('inspection.read')
+  const inspectionOnlyRole = isInspectionOnlyRole(role)
+  const activeTab = tab
+  const canScheduleInspections = permissionsVerified && networkAvailable && hasPermission('inspection.schedule')
+  const canUpdateInspections = permissionsVerified && networkAvailable && hasPermission('inspection.update')
+  const canManagePhysicalInspectionDocuments = permissionsVerified && networkAvailable && hasPermission('inspection.documents.manage')
+  const canManageInspectionAttachments = permissionsVerified && networkAvailable
+    && (hasPermission('inspection.attachments.manage') || hasPermission('inspection.schedule'))
+  const canRemoveInspectionAttachments = permissionsVerified && networkAvailable && hasPermission('inspection.schedule')
+  const canDraftInspection = canCreateInspection
+  const canDraftInspectionAttachments = canManageInspectionAttachments
   const canManageDocuments = hasPermission('document.upload') || hasPermission('document.update')
   const canReviewDocuments = hasPermission('document.review')
   const canDeleteDocuments = hasPermission('document.delete')
@@ -676,10 +885,19 @@ export default function App() {
     if (tab !== 'users' || !canManageStaff) return
     let active = true
     setStaffUsersBusy(true)
-    supabase.rpc('admin_list_staff').then(({ data, error }) => {
+    Promise.all([
+      supabase.rpc('admin_list_staff'),
+      supabase.rpc('admin_list_reader_pme_assignments'),
+      supabase.rpc('admin_list_reader_pme_assignment_audit'),
+    ]).then(([staffResult, assignmentResult, auditResult]) => {
       if (!active) return
+      const error = staffResult.error || assignmentResult.error || auditResult.error
       if (error) reportError(error)
-      else setStaffUsers(data || [])
+      else {
+        setStaffUsers(staffResult.data || [])
+        setReaderAssignments(assignmentResult.data || [])
+        setReaderAssignmentAudit(auditResult.data || [])
+      }
       setStaffUsersBusy(false)
     }).catch(error => {
       if (!active) return
@@ -690,11 +908,25 @@ export default function App() {
   }, [tab, canManageStaff])
 
   useEffect(() => {
+    if (!permissionsVerified || !permissions.includes('inspection.schedule')) {
+      setInspectionAgents([])
+      return
+    }
+    let active = true
+    supabase.rpc('list_inspection_agents').then(({ data, error }) => {
+      if (!active) return
+      if (error) reportError(error)
+      else setInspectionAgents(data || [])
+    }).catch(reportError)
+    return () => { active = false }
+  }, [permissionsVerified, permissions])
+
+  useEffect(() => {
     if (tab === 'inspections' && !canReadInspections) setTab('dash')
   }, [tab, canReadInspections])
 
   useEffect(() => {
-    if (!canReadActivities) return
+    if (isTerrainRoute || !canReadActivities) return
     let active = true
     const loadLatest = async () => {
       const { data, error } = await supabase.from('staff_activity_log').select('*')
@@ -728,10 +960,10 @@ export default function App() {
       active = false
       supabase.removeChannel(channel)
     }
-  }, [canReadActivities, session?.user?.id, tab])
+  }, [isTerrainRoute, canReadActivities, session?.user?.id, tab])
 
   useEffect(() => {
-    if (!['dash', 'summary'].includes(tab) || !session?.user?.id || !role) return
+    if (isTerrainRoute || !['dash', 'summary'].includes(tab) || !session?.user?.id || !role) return
     let active = true
     const refreshPmes = async () => {
       try {
@@ -778,10 +1010,10 @@ export default function App() {
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [tab, session?.user?.id, role, moratoriaAvailable])
+  }, [isTerrainRoute, tab, session?.user?.id, role, moratoriaAvailable])
 
   useEffect(() => {
-    if (tab !== 'activity' || !canReadActivities) return
+    if (isTerrainRoute || tab !== 'activity' || !canReadActivities) return
     let active = true
     setActivityBusy(true)
     setActivityRows([])
@@ -806,12 +1038,27 @@ export default function App() {
       setActivityBusy(false)
     })
     return () => { active = false }
-  }, [tab, canReadActivities, session?.user?.id, activityFilters.actor, activityFilters.operation, activityFilters.from, activityFilters.to])
+  }, [isTerrainRoute, tab, canReadActivities, session?.user?.id, activityFilters.actor, activityFilters.operation, activityFilters.from, activityFilters.to])
 
   const reloadStaffUsers = async () => {
-    const { data, error } = await supabase.rpc('admin_list_staff')
+    let staffResult
+    let assignmentResult
+    let auditResult
+    try {
+      [staffResult, assignmentResult, auditResult] = await Promise.all([
+        supabase.rpc('admin_list_staff'),
+        supabase.rpc('admin_list_reader_pme_assignments'),
+        supabase.rpc('admin_list_reader_pme_assignment_audit'),
+      ])
+    } catch (error) {
+      reportError(error)
+      return false
+    }
+    const error = staffResult.error || assignmentResult.error || auditResult.error
     if (error) { reportError(error); return false }
-    setStaffUsers(data || [])
+    setStaffUsers(staffResult.data || [])
+    setReaderAssignments(assignmentResult.data || [])
+    setReaderAssignmentAudit(auditResult.data || [])
     return true
   }
   const changeStaffRole = async (email, nextRole) => {
@@ -824,6 +1071,25 @@ export default function App() {
     const { error } = await supabase.rpc('admin_set_custom_permission', { p_email: email, p_permission: permission, p_enabled: enabled })
     if (error) { reportError(error); return }
     await reloadStaffUsers()
+  }
+  const changeReaderPmeAssignment = async (readerUserId, pmeId, assigned) => {
+    setStaffUsersBusy(true)
+    try {
+      const { error } = await supabase.rpc('admin_set_reader_pme_assignment', {
+        p_reader_user_id: readerUserId,
+        p_pme_id: pmeId,
+        p_assigned: assigned,
+      })
+      if (error) reportError(error)
+      else {
+        setNotice(assigned ? 'PME attribuée au Lecteur.' : 'Affectation PME retirée au Lecteur.')
+        await reloadStaffUsers()
+      }
+    } catch (error) {
+      reportError(error)
+    } finally {
+      setStaffUsersBusy(false)
+    }
   }
   const inviteStaff = async ({ email, role: invitedRole }) => {
     setStaffUsersBusy(true)
@@ -930,7 +1196,7 @@ export default function App() {
       return a.pme.nom.localeCompare(b.pme.nom, 'fr', { sensitivity: 'base' }) * direction
     })
   useEffect(() => {
-    if (tab !== 'dash' || !canReadActivities || !dashboardBuckets.length) return
+    if (isTerrainRoute || tab !== 'dash' || !canReadActivities || !dashboardBuckets.length) return
     let active = true
     setDashboardActivityBusy(true)
     const loadDashboardActivities = async () => {
@@ -960,7 +1226,7 @@ export default function App() {
     }
     loadDashboardActivities()
     return () => { active = false }
-  }, [tab, canReadActivities, dashboardBuckets[0]?.key])
+  }, [isTerrainRoute, tab, canReadActivities, dashboardBuckets[0]?.key])
 
   const communeOptions = useMemo(() => Array.from(new Set(rows.flatMap(r => r.communes))).sort(), [rows])
   const yearOptions = useMemo(() => Array.from(new Set(rows.map(r => r.year).filter(Boolean))).sort((a, b) => b.localeCompare(a)), [rows])
@@ -1085,17 +1351,19 @@ export default function App() {
     if (error) { reportError(error); return }
     setDocuments(current => current.map(d => d.id === doc.id ? toDocument(data) : d))
   }
+  const syncOfflineOperations = userId => syncPendingOfflineOperations({ supabase, userId })
   const saveInspection = async (pmeId, report) => {
-    if (!canAccessInspections || !canCreateInspection) return false
+    if (!permissionsVerified || !canAccessInspections || !canCreateInspection) return false
     const { data, error } = await supabase.from('pme_inspection_reports').insert({
       pme_id: pmeId,
+      appointment_id: report.appointmentId || null,
       result: report.result,
       observations: report.observations,
       inspection_date: report.date || undefined,
       inspector_name: report.inspectorName.trim(),
     }).select().single()
     if (error) { reportError(error); return false }
-    setInspections(current => [toInspection(data), ...current]); setNotice('Résultat d’inspection enregistré dans l’historique.'); return true
+    setInspections(current => [toInspection(data), ...current]); setNotice('Résultat d’inspection enregistré dans l’historique.'); return data
   }
   const saveInspectionAppointment = async appointment => {
     if (!canAccessInspections || (!appointment.id && !canScheduleInspections) || (appointment.id && !canUpdateInspections)) return false
@@ -1108,7 +1376,7 @@ export default function App() {
       pme_id: appointment.pmeId,
       scheduled_at: scheduledAt.toISOString(),
       location: appointment.location.trim(),
-      inspector_id: appointment.id ? appointment.inspectorId || null : null,
+      inspector_id: appointment.inspectorId || null,
       inspector_name: appointment.inspectorName.trim(),
       instructions: appointment.instructions.trim(),
       status: appointment.status,
@@ -1135,6 +1403,7 @@ export default function App() {
     if (!canManagePhysicalInspectionDocuments) return false
     const payload = {
       pme_id: document.pmeId,
+      appointment_id: document.appointmentId || null,
       document_name: document.name.trim(),
       is_expected: document.expected,
       status: document.status,
@@ -1161,7 +1430,7 @@ export default function App() {
     return true
   }
   const uploadInspectionAttachments = async ({ pmeId, appointmentId = null, reportId = null, files }) => {
-    if (!canManageInspectionAttachments || !canAccessInspections) return false
+    if (!permissionsVerified || !canManageInspectionAttachments || !canAccessInspections) return false
     let failed = false
     for (const file of files) {
       const extension = file.name.split('.').pop()?.toLowerCase() || ''
@@ -1214,7 +1483,7 @@ export default function App() {
     return !failed
   }
   const removeInspectionAttachment = async attachment => {
-    if (!canManageInspectionAttachments || !canAccessInspections) return false
+    if (!canRemoveInspectionAttachments || !canAccessInspections) return false
     const { data, error } = await supabase.from('pme_inspection_attachments')
       .update({ is_active: false, deleted_by: session.user.id, deleted_at: new Date().toISOString() })
       .eq('id', attachment.id)
@@ -1412,6 +1681,50 @@ export default function App() {
   if (!dataReady) return <Gate title="Chargement du registre">Vérification de ton accès et récupération des données…</Gate>
   if (accessError) return <Gate title="Impossible de charger le registre">Le compte est connecté, mais la vérification de son accès ou le chargement des données a échoué : {accessError}. Projet Supabase utilisé : {supabaseProjectHost}. Vérifie que les migrations et le cache de schéma sont à jour dans ce projet.</Gate>
   if (!role) return <AccessDenied notice={authNotice} onSignOut={signOut} />
+  if (isTerrainRoute && inspectionOnlyRole) return <Gate title="Espace inspecteur">Ouvre l’espace principal pour accéder au tableau de bord, aux inspections attribuées et aux réglages de ton compte. <a href="/">Continuer</a></Gate>
+  if (isTerrainRoute) return <Suspense fallback={<Gate title="Espace terrain">Chargement de l’interface mobile…</Gate>}><TerrainApp
+    key={session.user.id}
+    session={session}
+    role={role}
+    inspectorName={session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email}
+    permissions={permissions}
+    permissionsVerified={permissionsVerified}
+    canReadInspections={permissionsVerified && canReadInspections}
+    canCreateInspection={permissionsVerified && canCreateInspection}
+    canManageInspectionAttachments={permissionsVerified && canManageInspectionAttachments}
+    canDraftInspection={canDraftInspection}
+    canDraftInspectionAttachments={canDraftInspectionAttachments}
+    onSyncOfflineOperations={syncOfflineOperations}
+    notice={notice}
+    onClearNotice={() => setNotice('')}
+    onSignOut={signOut}
+    onSaveInspection={saveInspection}
+    onUploadInspectionAttachments={uploadInspectionAttachments}
+    onOpenDocument={openDocument}
+  /></Suspense>
+  if (inspectionOnlyRole) return <InspectorWorkspace
+    tab={tab}
+    setTab={setTab}
+    session={session}
+    stats={inspectorDashboardStats}
+    appointments={inspectionAppointments}
+    reports={inspections}
+    pmes={pmes}
+    history={inspectionAppointmentHistory}
+    attachments={inspectionAttachments}
+    attachmentHistory={inspectionAttachmentHistory}
+    canCreateInspection={canCreateInspection}
+    canManageAttachments={canManageInspectionAttachments}
+    canRemoveAttachments={canRemoveInspectionAttachments}
+    notice={notice}
+    onSignOut={signOut}
+    onSaveReport={saveInspection}
+    onUpload={uploadInspectionAttachments}
+    onOpen={openInspectionAttachment}
+    onDownload={downloadInspectionAttachment}
+    onPreview={previewInspectionAttachment}
+    onRemove={removeInspectionAttachment}
+  />
 
   const exportCsv = () => {
     const h = ['N° PME','Entreprise','Catégorie','Statut du dossier PME','Statut d’autorisation REGEDEK','Référence autorisation','Date délivrance','Expiration décision','Statut échéance historique','Date agrément','Expiration agrément','Statut ministériel','Téléphone','Adresse','Communes','Dernier achat','Total sacs','Activité']
@@ -1663,13 +1976,16 @@ export default function App() {
   return (<>
     <header className="app-header">
       <Brand compact />
-      {canExportAllData && <button className="btn sec" onClick={exportAllDataExcel}>Télécharger toutes les données Excel</button>}
+      {!inspectionOnlyAgent && canExportAllData && <button className="btn sec" onClick={exportAllDataExcel}>Télécharger toutes les données Excel</button>}
+      {!inspectionOnlyAgent && <a className="btn sec" href="/terrain">Interface terrain</a>}
       {session && <button className="btn sec sign-out" onClick={signOut}>Se déconnecter</button>}
     </header>
     <div className="app-navigation">
       <nav aria-label="Navigation principale">
-        {[['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']].map(([k, l]) =>
-          <button key={k} className={tab === k ? 'on' : ''} onClick={() => { setTab(k); if (k === 'activity') setUnreadActivityCount(0); if (k !== 'pme') { setFStatAut(''); setFStatMin('') } }}>
+        {(inspectionOnlyAgent
+          ? [['inspections', 'Inspections PME']]
+          : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
+          <button key={k} className={activeTab === k ? 'on' : ''} onClick={() => { setTab(k); if (k === 'activity') setUnreadActivityCount(0); if (k !== 'pme') { setFStatAut(''); setFStatMin('') } }}>
             {l}{k === 'activity' && unreadActivityCount > 0 && <span className="activity-count">{unreadActivityCount}</span>}
           </button>)}
       </nav>
@@ -1677,7 +1993,7 @@ export default function App() {
     <main>
       {notice && <p role="alert" className="notice">{notice}</p>}
       {activityNotification && <p className="activity-notification" role="status">{activityNotification}<button className="btn sec" onClick={() => setActivityNotification('')}>Fermer</button></p>}
-      {tab === 'dash' && <>
+      {activeTab === 'dash' && <>
         <div className="dashboard-period-toolbar">
           <p>Statistiques réelles du registre; les achats se mettent à jour automatiquement.</p>
           <label className="period-filter">Regrouper les évolutions par
@@ -1760,7 +2076,7 @@ export default function App() {
         </section>}
       </>}
 
-      {tab === 'pme' && <>
+      {activeTab === 'pme' && <>
         <div className="bar filters">
           <input placeholder="Recherche par N° PME, entreprise, autorisation ou téléphone" value={q} onChange={e => setQ(e.target.value)} />
           <select value={fType} onChange={e => setFType(e.target.value)}>
@@ -1816,16 +2132,23 @@ export default function App() {
         />
       </>}
 
-      {tab === 'inspections' && canReadInspections && <InspectionPlanning
+      {activeTab === 'inspections' && canReadInspections && <InspectionPlanning
         appointments={inspectionAppointments}
         pmes={pmes}
+        agents={inspectionAgents}
+        reports={inspections}
         history={inspectionAppointmentHistory}
         attachments={inspectionAttachments}
         attachmentHistory={inspectionAttachmentHistory}
         canSchedule={canScheduleInspections}
         canUpdate={canUpdateInspections}
+        canCreateInspection={canCreateInspection}
         canManageAttachments={canManageInspectionAttachments}
+        canRemoveAttachments={canRemoveInspectionAttachments}
+        currentUserId={session.user.id}
+        currentUserName={session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email || ''}
         onSave={saveInspectionAppointment}
+        onSaveReport={saveInspection}
         onUpload={uploadInspectionAttachments}
         onOpen={openInspectionAttachment}
         onDownload={downloadInspectionAttachment}
@@ -1833,9 +2156,9 @@ export default function App() {
         onRemove={removeInspectionAttachment}
       />}
 
-      {tab === 'archived' && canArchivePme && <ArchivedPmeTable rows={archivedPmes} onRestore={pme => setPmeArchived(pme, false)} onDelete={deletePme} canDelete={canDeletePme} />}
+      {activeTab === 'archived' && canArchivePme && <ArchivedPmeTable rows={archivedPmes} onRestore={pme => setPmeArchived(pme, false)} onDelete={deletePme} canDelete={canDeletePme} />}
 
-      {tab === 'summary' && canReadSummary && <section className="pme-summary">
+      {activeTab === 'summary' && canReadSummary && <section className="pme-summary">
         <div className="row summary-heading">
           <div><h2>TABLEAU RÉCAPITULATIF DES PME</h2><p>Échéances calculées au {fmt(moratoriumToday)} · achats de sacs validés en {summaryYear} (année de Kinshasa).</p></div>
           <div className="row summary-actions">
@@ -1882,7 +2205,7 @@ export default function App() {
         <p className="metric-note">Seuls les achats validés dont la désignation identifie des sacs-poubelle et dont l’unité est « sac(s) » sont comptés. Les achats annulés et les anciennes désignations non renseignées sont exclus. L’historique des années précédentes est conservé.</p>
       </section>}
 
-      {tab === 'achats' && <>
+      {activeTab === 'achats' && <>
         <div className="bar">{canCreatePurchase && <button className="btn" onClick={() => setAchatFor({ pmeId: pmes[0]?.id, date: new Date().toISOString().slice(0, 10), qte: '', designation: 'Sacs-poubelle', unite: 'sacs', prixUnitaire: DEFAULT_BAG_PRICE_CDF, devise: 'CDF' })}>+ Enregistrer un achat</button>}</div>
         <div className="tw"><table><thead><tr><th>Date</th><th>PME</th><th>Produit / service</th><th>Quantité</th><th>Total en CDF</th><th>Équivalent USD</th><th>Statut</th><th></th></tr></thead><tbody>
           {[...achats].sort((a, b) => b.date.localeCompare(a.date)).map(a => <tr key={a.id}>
@@ -1898,15 +2221,19 @@ export default function App() {
         </tbody></table></div>
       </>}
 
-      {tab === 'users' && canManageStaff && <StaffManager
+      {activeTab === 'users' && canManageStaff && <StaffManager
         users={staffUsers}
+        readerAssignments={readerAssignments}
+        readerAssignmentAudit={readerAssignmentAudit}
+        pmes={[...pmes, ...archivedPmes]}
         busy={staffUsersBusy}
         onRoleChange={changeStaffRole}
         onPermissionChange={changeCustomPermission}
+        onReaderAssignmentChange={changeReaderPmeAssignment}
         onInvite={inviteStaff}
       />}
 
-      {tab === 'activity' && canReadActivities && <ActivityLog
+      {activeTab === 'activity' && canReadActivities && <ActivityLog
         rows={activityRows}
         busy={activityBusy}
         filters={activityFilters}
@@ -1915,13 +2242,13 @@ export default function App() {
         achats={achats}
       />}
 
-      {tab === 'reports' && canReadReports && <ReportCenter
+      {activeTab === 'reports' && canReadReports && <ReportCenter
         pmes={[...pmes, ...archivedPmes]}
         achats={achats}
         documents={documents}
       />}
 
-      {tab === 'cfg' && <div className="box" style={{ margin: 0 }}>
+      {activeTab === 'cfg' && <div className="box" style={{ margin: 0 }}>
         <h2>Règles et montants des achats</h2>
         <div className="grid">
           <div><label>Alerte « À renouveler » (jours avant expiration)</label><input type="number" value={cfg.alerte} disabled={!hasPermission('settings.update')} onChange={e => saveSettings({ ...cfg, alerte: +e.target.value })} /></div>
@@ -1972,6 +2299,8 @@ export default function App() {
         {canReadInspections && <>
         <PhysicalInspectionDocumentManager
           pmeId={r.id}
+          appointments={pmeAppointments}
+          requireAppointment={role === 'agent'}
           documents={physicalInspectionDocuments.filter(document => String(document.pmeId) === String(r.id))}
           history={inspectionDocumentHistory}
           canManage={canManagePhysicalInspectionDocuments}
@@ -1998,7 +2327,7 @@ export default function App() {
         <h2 className="subhead">Rapports d'inspection</h2>
         {r.authorizationStatus === 'EN_ATTENTE_INSPECTION' && canCreateInspection && <InspectionForm onSave={report => saveInspection(r.id, report)} />}
         {pmeInspections.length ? <ul className="history-list">{pmeInspections.map(report => <li key={report.id}>
-          <strong>{({ CONFORME: 'Conforme', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Nouvelle inspection requise' })[report.result]}</strong>
+          <strong>{({ CONFORME: 'Conforme', CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Inspection à reprogrammer' })[report.result]}</strong>
           {' · '}{fmt(report.date)} · inspecteur {report.inspectorName || report.inspectorId || '—'} · {report.observations}
           <InspectionAttachmentManager
             pmeId={report.pmeId}
@@ -2006,6 +2335,7 @@ export default function App() {
             attachments={inspectionAttachments.filter(file => file.reportId === report.id && file.isActive)}
             history={inspectionAttachmentHistory.filter(event => event.attachment_id && inspectionAttachments.some(file => file.id === event.attachment_id && file.reportId === report.id))}
             canManage={canManageInspectionAttachments}
+            canRemove={canRemoveInspectionAttachments}
             onUpload={uploadInspectionAttachments}
             onOpen={openInspectionAttachment}
             onDownload={downloadInspectionAttachment}
@@ -2117,6 +2447,74 @@ function AccessDenied({ notice, onSignOut }) {
     {notice && <p className="auth-notice" role="alert">{notice}</p>}
     <button className="btn" onClick={onSignOut}>Se déconnecter</button>
   </section></main>
+}
+
+function InspectorWorkspace({
+  tab, setTab, session, stats, appointments, reports, pmes, history, attachments,
+  attachmentHistory, canCreateInspection, canManageAttachments, canRemoveAttachments,
+  notice, onSignOut, onSaveReport, onUpload, onOpen, onDownload, onPreview, onRemove,
+}) {
+  const nav = [['dash', 'Tableau de bord'], ['inspections', 'Inspection'], ['cfg', 'Réglages']]
+  const cards = [
+    ['PME enregistrées', stats?.total_pmes],
+    ['PME autorisées', stats?.authorized_pmes],
+    ['En attente d’inspection', stats?.pending_inspection_pmes],
+    ['Déjà inspectées', stats?.inspected_pmes],
+    ['Non conformes', stats?.non_compliant_pmes],
+  ]
+  return <div className="inspector-workspace">
+    <header className="app-header">
+      <Brand compact />
+      <button className="btn sec sign-out" onClick={onSignOut}>Se déconnecter</button>
+    </header>
+    <div className="app-navigation">
+      <nav aria-label="Navigation principale">
+        {nav.map(([key, label]) => <button key={key} className={tab === key ? 'on' : ''} onClick={() => setTab(key)}>{label}</button>)}
+      </nav>
+    </div>
+    <main>
+      {notice && <p role="status" className="notice">{notice}</p>}
+      {tab === 'dash' && <section className="box">
+        <h1>Tableau de bord des inspections</h1>
+        <p>Indicateurs globaux en lecture seule, calculés côté serveur. Les détails des PME restent limités aux inspections qui te sont attribuées.</p>
+        <div className="grid">
+          {cards.map(([label, value]) => <section className="box" key={label}>
+            <h2>{label}</h2>
+            <strong className="metric-value">{Number(value ?? 0).toLocaleString('fr-FR')}</strong>
+          </section>)}
+        </div>
+      </section>}
+      {tab === 'inspections' && <InspectionPlanning
+        appointments={appointments}
+        pmes={pmes}
+        reports={reports}
+        history={history}
+        attachments={attachments}
+        attachmentHistory={attachmentHistory}
+        canSchedule={false}
+        canUpdate={false}
+        canCreateInspection={canCreateInspection}
+        canManageAttachments={canManageAttachments}
+        canRemoveAttachments={canRemoveAttachments}
+        onSave={() => false}
+        onSaveReport={onSaveReport}
+        onUpload={onUpload}
+        onOpen={onOpen}
+        onDownload={onDownload}
+        onPreview={onPreview}
+        onRemove={onRemove}
+      />}
+      {tab === 'cfg' && <section className="box">
+        <h1>Réglages du compte</h1>
+        <dl>
+          <dt>Nom</dt><dd>{session.user.user_metadata?.full_name || session.user.user_metadata?.name || 'Non renseigné'}</dd>
+          <dt>Adresse e-mail</dt><dd>{session.user.email || 'Non renseignée'}</dd>
+          <dt>Rôle</dt><dd>Agent inspecteur</dd>
+        </dl>
+        <button className="btn sec" onClick={onSignOut}>Se déconnecter</button>
+      </section>}
+    </main>
+  </div>
 }
 
 function PasswordRecovery({ busy, notice, onSave }) {
@@ -2239,7 +2637,7 @@ function AuthorizationEditor({ pme, onSave }) {
   </form>
 }
 
-function InspectionForm({ onSave }) {
+function InspectionForm({ onSave, appointmentId = null }) {
   const [result, setResult] = useState('CONFORME')
   const [observations, setObservations] = useState('')
   const [inspectorName, setInspectorName] = useState('')
@@ -2250,7 +2648,7 @@ function InspectionForm({ onSave }) {
     if (!observations.trim() || !inspectorName.trim()) return
     setBusy(true)
     try {
-      const ok = await onSave({ result, observations: observations.trim(), date, inspectorName: inspectorName.trim() })
+      const ok = await onSave({ appointmentId, result, observations: observations.trim(), date, inspectorName: inspectorName.trim() })
       if (ok) { setObservations(''); setInspectorName('') }
     } finally {
       setBusy(false)
@@ -2259,7 +2657,7 @@ function InspectionForm({ onSave }) {
   return <form className="admin-editor inspection-editor" onSubmit={submit}>
     <h3>Ajouter un résultat d'inspection · rapport historisé</h3>
     <div className="grid">
-      <div><label>Résultat</label><select value={result} onChange={e => setResult(e.target.value)}><option value="CONFORME">Conforme</option><option value="NON_CONFORME">Non conforme</option><option value="REINSPECTION_REQUISE">Nouvelle inspection requise</option></select></div>
+      <div><label>Résultat</label><select value={result} onChange={e => setResult(e.target.value)}><option value="CONFORME">Conforme</option><option value="CONFORME_AVEC_OBSERVATIONS">Conforme avec observations</option><option value="NON_CONFORME">Non conforme</option><option value="REINSPECTION_REQUISE">Inspection à reprogrammer</option></select></div>
       <div><label>Date de l'inspection</label><input type="date" value={date} onChange={e => setDate(e.target.value)} required /></div>
       <div className="full"><label>Nom complet de l’inspecteur</label><input value={inspectorName} onChange={e => setInspectorName(e.target.value)} required /></div>
       <div className="full"><label>Constats et observations</label><textarea rows="3" value={observations} onChange={e => setObservations(e.target.value)} required /></div>
@@ -2268,18 +2666,20 @@ function InspectionForm({ onSave }) {
   </form>
 }
 
-function InspectionPlanning({ appointments, pmes, history, attachments, attachmentHistory, canSchedule, canUpdate, canManageAttachments, onSave, onUpload, onOpen, onDownload, onPreview, onRemove }) {
+function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, canSchedule, canUpdate, canCreateInspection = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', onSave, onSaveReport, onUpload, onOpen, onDownload, onPreview, onRemove }) {
   const emptyForm = () => ({
     pmeId: '',
     scheduledAt: '',
     location: '',
-    inspectorName: '',
+    inspectorId: currentUserId,
+    inspectorName: currentUserName,
     instructions: '',
     status: 'PLANIFIEE',
   })
   const [form, setForm] = useState(emptyForm)
   const [busy, setBusy] = useState(false)
   const pmeNames = new Map(pmes.map(pme => [String(pme.id), pme.nom]))
+  const pmeById = new Map(pmes.map(pme => [String(pme.id), pme]))
   const startEdit = appointment => setForm({
     id: appointment.id,
     pmeId: String(appointment.pmeId),
@@ -2302,7 +2702,7 @@ function InspectionPlanning({ appointments, pmes, history, attachments, attachme
   const statusClass = { PLANIFIEE: 'bleu', EFFECTUEE: 'vert', REPORTEE: 'orange', ANNULEE: 'gris' }
   return <section className="inspection-planning">
     <h2>Inspections PME</h2>
-    <p>Planification des rendez-vous, suivi des statuts et historique des modifications. Les rapports de visite restent consultables dans chaque dossier PME.</p>
+    <p>{canSchedule ? 'Planification des rendez-vous, suivi des statuts et historique des modifications.' : 'Rendez-vous qui te sont attribués, informations de visite et compte rendu de terrain.'}</p>
     {(canSchedule || (canUpdate && form.id)) && <form className="admin-editor" onSubmit={submit}>
       <h3>{form.id ? 'Modifier ou reporter un rendez-vous' : 'Planifier un rendez-vous d’inspection'}</h3>
       <div className="grid">
@@ -2312,6 +2712,13 @@ function InspectionPlanning({ appointments, pmes, history, attachments, attachme
         </select></div>
         <div><label>Date et heure</label><input type="datetime-local" value={form.scheduledAt} onChange={event => setForm(current => ({ ...current, scheduledAt: event.target.value }))} required /></div>
         <div><label>Lieu de l’inspection</label><input value={form.location} onChange={event => setForm(current => ({ ...current, location: event.target.value }))} required /></div>
+        <div><label>Compte inspecteur</label><select value={form.inspectorId || ''} onChange={event => {
+          const inspector = agents.find(agent => agent.user_id === event.target.value)
+          setForm(current => ({ ...current, inspectorId: event.target.value, inspectorName: inspector?.email || current.inspectorName }))
+        }} required>
+          <option value="">Sélectionner un inspecteur</option>
+          {agents.map(agent => <option key={agent.user_id} value={agent.user_id}>{agent.email} · {agent.role === 'inspecteur' ? 'Agent inspecteur' : agent.role === 'admin' ? 'Administrateur' : 'Agent'}</option>)}
+        </select></div>
         <div><label>Nom complet de l’inspecteur</label><input value={form.inspectorName} onChange={event => setForm(current => ({ ...current, inspectorName: event.target.value }))} required /></div>
         <div><label>Statut</label><select value={form.status} onChange={event => setForm(current => ({ ...current, status: event.target.value }))}>{INSPECTION_APPOINTMENT_STATUSES.map(status => <option key={status} value={status}>{INSPECTION_APPOINTMENT_LABELS[status]}</option>)}</select></div>
         <div className="full"><label>Observations ou instructions</label><textarea rows="3" value={form.instructions} onChange={event => setForm(current => ({ ...current, instructions: event.target.value }))} /></div>
@@ -2323,7 +2730,7 @@ function InspectionPlanning({ appointments, pmes, history, attachments, attachme
     </form>}
     <h3>Rendez-vous et historique des PME</h3>
     {appointments.length ? <div className="tw"><table className="pme-table"><thead><tr>
-      <th>PME</th><th>Date et heure</th><th>Lieu</th><th>Inspecteur</th><th>Statut</th><th>Instructions</th><th>Pièces jointes</th><th>Action</th>
+      <th>PME</th><th>Date et heure</th><th>Lieu</th><th>Inspecteur</th><th>Statut</th><th>Instructions</th><th>Pièces jointes</th>{canCreateInspection && <th>Compte rendu</th>}<th>Action</th>
     </tr></thead><tbody>
       {[...appointments].sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt)).map(appointment => <tr key={appointment.id}>
         <td data-label="PME">{pmeNames.get(String(appointment.pmeId)) || `PME n° ${appointment.pmeId}`}</td>
@@ -2338,15 +2745,32 @@ function InspectionPlanning({ appointments, pmes, history, attachments, attachme
           attachments={attachments.filter(file => file.appointmentId === appointment.id && file.isActive)}
           history={attachmentHistory.filter(event => event.attachment_id && attachments.some(file => file.id === event.attachment_id && file.appointmentId === appointment.id))}
           canManage={canManageAttachments}
+          canRemove={canRemoveAttachments}
           onUpload={onUpload}
           onOpen={onOpen}
           onDownload={onDownload}
           onPreview={onPreview}
           onRemove={onRemove}
         /></td>
+        {canCreateInspection && <td data-label="Compte rendu">{reports.some(report => report.appointmentId === appointment.id)
+          ? 'Compte rendu déjà enregistré'
+          : pmeById.get(String(appointment.pmeId))?.authorizationStatus !== 'EN_ATTENTE_INSPECTION'
+            ? 'Statut non éligible au compte rendu'
+            : <details>
+          <summary>Renseigner le résultat</summary>
+          <InspectionForm appointmentId={appointment.id} onSave={report => onSaveReport(appointment.pmeId, report)} />
+        </details>}</td>}
         <td data-label="Action">{canUpdate && <button className="btn sec" onClick={() => startEdit(appointment)}>Modifier / reporter</button>}</td>
       </tr>)}
     </tbody></table></div> : <p>Aucun rendez-vous d’inspection planifié.</p>}
+    {reports.length > 0 && <section>
+      <h3>Historique des comptes rendus accessibles</h3>
+      <ul className="history-list">{reports.map(report => <li key={report.id}>
+        <strong>{({ CONFORME: 'Conforme', CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Inspection à reprogrammer' })[report.result] || report.result}</strong>
+        {' · '}{pmeNames.get(String(report.pmeId)) || `PME n° ${report.pmeId}`}
+        {' · '}{fmt(report.date)} · {report.inspectorName} · {report.observations}
+      </li>)}</ul>
+    </section>}
     <h3>Historique des planifications</h3>
     {history.length ? <ul className="history-list">{history.map(event => <li key={event.id}>
       <strong>{event.action === 'PLANIFICATION' ? 'Rendez-vous planifié' : 'Rendez-vous modifié'}</strong>
@@ -2358,7 +2782,7 @@ function InspectionPlanning({ appointments, pmes, history, attachments, attachme
   </section>
 }
 
-function InspectionAttachmentManager({ pmeId, appointmentId = null, reportId = null, attachments, history, canManage, onUpload, onOpen, onDownload, onPreview, onRemove }) {
+function InspectionAttachmentManager({ pmeId, appointmentId = null, reportId = null, attachments, history, canManage, canRemove = canManage, onUpload, onOpen, onDownload, onPreview, onRemove }) {
   const [busy, setBusy] = useState(false)
   const [previewUrl, setPreviewUrl] = useState('')
   const [message, setMessage] = useState('')
@@ -2410,10 +2834,10 @@ function InspectionAttachmentManager({ pmeId, appointmentId = null, reportId = n
         {attachment.mimeType.startsWith('image/') && <button className="btn sec" type="button" onClick={() => showPreview(attachment)}>{previewUrl ? 'Masquer l’aperçu' : 'Aperçu'}</button>}
         <button className="btn sec" type="button" onClick={() => onOpen(attachment)}>Consulter</button>
         <button className="btn sec" type="button" onClick={() => onDownload(attachment)}>Télécharger</button>
-        {canManage && <label className="upload-small">Remplacer
+        {canRemove && <label className="upload-small">Remplacer
           <input type="file" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" disabled={busy} onChange={event => replace(event, attachment)} />
         </label>}
-        {canManage && <button className="btn red" type="button" onClick={() => confirm(`Retirer « ${attachment.fileName} » de l’inspection ? L’historique sera conservé.`) && onRemove(attachment)}>Retirer</button>}
+        {canRemove && <button className="btn red" type="button" onClick={() => confirm(`Retirer « ${attachment.fileName} » de l’inspection ? L’historique sera conservé.`) && onRemove(attachment)}>Retirer</button>}
       </div>
       {previewUrl && attachment.mimeType.startsWith('image/') && <img className="document-preview" src={previewUrl} alt={`Aperçu de ${attachment.fileName}`} />}
     </li>)}</ul> : <small>Aucune pièce jointe active.</small>}
@@ -2428,13 +2852,14 @@ function InspectionAttachmentManager({ pmeId, appointmentId = null, reportId = n
   </div>
 }
 
-function PhysicalInspectionDocumentManager({ pmeId, documents, history, canManage, onSave }) {
-  const newForm = () => ({ name: '', expected: true, status: 'ATTENDU', observations: '', checkedAt: todayKinshasa() })
+function PhysicalInspectionDocumentManager({ pmeId, appointments, documents, history, canManage, requireAppointment, onSave }) {
+  const newForm = () => ({ name: '', appointmentId: '', expected: true, status: 'ATTENDU', observations: '', checkedAt: todayKinshasa() })
   const [form, setForm] = useState(newForm)
   const [busy, setBusy] = useState(false)
   const startEdit = document => setForm({
     id: document.id,
     name: document.name,
+    appointmentId: document.appointmentId || '',
     expected: document.expected,
     status: document.status,
     observations: document.observations,
@@ -2458,6 +2883,12 @@ function PhysicalInspectionDocumentManager({ pmeId, documents, history, canManag
       <label>Document physique<input list={`physical-document-suggestions-${pmeId}`} value={form.name} onChange={event => setForm(current => ({ ...current, name: event.target.value }))} required />
         <datalist id={`physical-document-suggestions-${pmeId}`}>{PHYSICAL_DOCUMENT_SUGGESTIONS.map(name => <option key={name} value={name} />)}</datalist>
       </label>
+      <label>Rendez-vous lié{requireAppointment && ' *'}<select value={form.appointmentId} required={requireAppointment} disabled={Boolean(form.id)} onChange={event => setForm(current => ({ ...current, appointmentId: event.target.value }))}>
+        <option value="">Aucun lien</option>
+        {appointments.map(appointment => <option key={appointment.id} value={appointment.id}>
+          {new Date(appointment.scheduledAt).toLocaleString('fr-FR')} · {appointment.inspectorName}
+        </option>)}
+      </select></label>
       <label className="check"><input type="checkbox" checked={form.expected} onChange={event => setForm(current => ({ ...current, expected: event.target.checked }))} /> Document attendu</label>
       <label>État du document<select value={form.status} onChange={event => setForm(current => ({ ...current, status: event.target.value }))}>{PHYSICAL_DOCUMENT_STATUSES.map(status => <option key={status} value={status}>{PHYSICAL_DOCUMENT_LABELS[status]}</option>)}</select></label>
       <label>Date de vérification<input type="date" value={form.checkedAt} disabled={form.status === 'ATTENDU'} onChange={event => setForm(current => ({ ...current, checkedAt: event.target.value }))} /></label>
@@ -2572,10 +3003,13 @@ function DocumentManager({ documents, canManage, canUpload, canReview, canDelete
   </section>
 }
 
-function StaffManager({ users, busy, onRoleChange, onPermissionChange, onInvite }) {
+function StaffManager({
+  users, readerAssignments, readerAssignmentAudit, pmes, busy, onRoleChange, onPermissionChange,
+  onReaderAssignmentChange, onInvite,
+}) {
   const [email, setEmail] = useState('')
   const [inviteRole, setInviteRole] = useState('agent')
-  const roleLabels = { admin: 'Super Admin', agent: 'Opérateur', reader: 'Lecture seule', custom: 'Personnalisé', disabled: 'Désactivé' }
+  const roleLabels = { admin: 'Super Admin', supervisor: 'Superviseur', agent: 'Opérateur', inspecteur: 'Agent inspecteur', reader: 'Lecture seule', custom: 'Personnalisé', disabled: 'Désactivé' }
   const permissionLabels = [
     ['pme.create', 'Créer une PME'], ['pme.update', 'Modifier une PME'],
     ['pme.dossier.manage', 'Gérer le dossier'], ['pme.authorization.manage', 'Gérer autorisations/agréments'],
@@ -2599,6 +3033,7 @@ function StaffManager({ users, busy, onRoleChange, onPermissionChange, onInvite 
       <input type="email" placeholder="Adresse e-mail à inviter" value={email} onChange={event => setEmail(event.target.value)} required />
       <select value={inviteRole} onChange={event => setInviteRole(event.target.value)}>
         <option value="agent">Opérateur</option>
+        <option value="inspecteur">Agent inspecteur</option>
         <option value="custom">Personnalisé (lecture seule par défaut)</option>
         <option value="reader">Lecture seule</option>
       </select>
@@ -2612,15 +3047,61 @@ function StaffManager({ users, busy, onRoleChange, onPermissionChange, onInvite 
           {Object.entries(roleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></td>
         <td data-label="Permissions personnalisées">
-          {user.role === 'custom' ? <div className="permission-list">{permissionLabels.map(([permission, label]) => <label className="check" key={permission}>
-            <input type="checkbox" checked={user.permissions?.includes(permission) || false} disabled={busy} onChange={event => onPermissionChange(user.email, permission, event.target.checked)} />
-            {label}
-          </label>)}</div> : user.role === 'admin' ? 'Tous les droits' : user.role === 'agent' ? 'Droits opérateur' : 'Lecture seule'}
+          {user.role === 'reader' ? <ReaderAssignmentEditor
+            user={user}
+            pmes={pmes}
+            assignedIds={readerAssignments.filter(item => item.reader_user_id === user.user_id).map(item => item.pme_id)}
+            busy={busy}
+            onChange={onReaderAssignmentChange}
+          /> : ['custom', 'supervisor'].includes(user.role) ? <>
+            {user.role === 'supervisor' && <p>Lecture globale intégrée; les droits d’écriture ne sont accordés que séparément.</p>}
+            <div className="permission-list">{permissionLabels.map(([permission, label]) => <label className="check" key={permission}>
+              <input type="checkbox" checked={user.permissions?.includes(permission) || false} disabled={busy} onChange={event => onPermissionChange(user.email, permission, event.target.checked)} />
+              {label}
+            </label>)}</div>
+          </> : user.role === 'admin' ? 'Tous les droits' : user.role === 'agent' ? 'Droits opérateur' : user.role === 'inspecteur' ? 'Accès limité aux inspections attribuées' : 'Lecture seule'}
         </td>
       </tr>)}
       {!users.length && <tr><td colSpan="4">{busy ? 'Chargement des comptes…' : 'Aucun utilisateur Auth trouvé.'}</td></tr>}
     </tbody></table></div>
+    <details className="reader-assignment-audit">
+      <summary>Journal des affectations Lecteur–PME ({readerAssignmentAudit.length})</summary>
+      {readerAssignmentAudit.length ? <ul className="history-list">{readerAssignmentAudit.map(event => <li key={event.id}>
+        <strong>{event.action === 'ASSIGNED' ? 'PME attribuée' : event.action === 'REVOKED' ? 'Affectation retirée' : 'Affectations purgées au changement de rôle'}</strong>
+        {' · Lecteur '}{users.find(user => user.user_id === event.reader_user_id)?.email || event.reader_user_id}
+        {' · PME '}{event.pme_id}
+        {event.previous_role && ` · rôle précédent : ${event.previous_role}`}
+        {event.new_role && ` · nouveau rôle : ${event.new_role}`}
+        {' · acteur '}{event.actor_id || 'système'}
+        {' · '}{new Date(event.changed_at).toLocaleString('fr-FR')}
+      </li>)}</ul> : <p>Aucune attribution ou révocation n’a été journalisée.</p>}
+    </details>
   </section>
+}
+
+function ReaderAssignmentEditor({ user, pmes, assignedIds, busy, onChange }) {
+  const [selectedPmeId, setSelectedPmeId] = useState('')
+  const assigned = new Set(assignedIds.map(String))
+  const assignablePmes = pmes.filter(pme => !pme.archivedAt && !assigned.has(String(pme.id)))
+  const assignedPmes = pmes.filter(pme => assigned.has(String(pme.id)))
+
+  return <details className="reader-assignment-editor">
+    <summary>PME attribuées ({assignedIds.length})</summary>
+    <div className="bar">
+      <select aria-label={`Choisir une PME à attribuer à ${user.email}`} value={selectedPmeId} onChange={event => setSelectedPmeId(event.target.value)}>
+        <option value="">Choisir une PME…</option>
+        {assignablePmes.map(pme => <option key={pme.id} value={pme.id}>{pme.nom || `PME ${pme.id}`}</option>)}
+      </select>
+      <button type="button" className="btn" disabled={busy || !selectedPmeId} onClick={() => {
+        onChange(user.user_id, selectedPmeId, true)
+        setSelectedPmeId('')
+      }}>Attribuer</button>
+    </div>
+    {assignedPmes.length ? <ul>{assignedPmes.map(pme => <li key={pme.id}>
+      {pme.nom || `PME ${pme.id}`}
+      <button type="button" className="btn sec" disabled={busy} onClick={() => onChange(user.user_id, pme.id, false)}>Retirer</button>
+    </li>)}</ul> : <p>Aucune PME attribuée.</p>}
+  </details>
 }
 
 function ActivityEntries({ rows, pmes, achats }) {
