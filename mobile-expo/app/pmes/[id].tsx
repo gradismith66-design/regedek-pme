@@ -1,11 +1,11 @@
-import { useCallback, useState } from 'react'
-import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
+import { useCallback, useEffect, useState } from 'react'
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
 import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import * as Location from 'expo-location'
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 
 import { useAuth } from '@/src/auth/AuthProvider'
-import { isInspectionOnlyRole } from '@/src/auth/inspectionAccess'
 import { ActionButton, Badge, BodyText, Card, ErrorState, FormField, Header, LoadingState, Page, SectionTitle } from '@/src/components/Ui'
 import {
   authorizationLabels,
@@ -17,15 +17,16 @@ import {
   type UploadedAttachment,
 } from '@/src/lib/data'
 import { colors } from '@/src/theme'
+import { enqueueInspection, readCachedPmes, readInspectionQueue, replaceQueuedInspectionPhotos, updateQueuedInspection } from '@/src/lib/inspectionQueue'
+import { syncPendingInspections } from '@/src/lib/syncInspections'
 
 type Detail = Awaited<ReturnType<typeof fetchPmeDetail>>
 
 export default function PmeDetailScreen() {
   const router = useRouter()
-  const { id: routeId } = useLocalSearchParams<{ id: string }>()
+  const { id: routeId, draft: draftParam } = useLocalSearchParams<{ id: string; draft?: string }>()
   const pmeId = Number(routeId)
   const { online, accessVerified, permissions, session, role, refreshAccess } = useAuth()
-  const inspectionOnlyAgent = isInspectionOnlyRole(role)
   const [detail, setDetail] = useState<Detail | null>(null)
   const [loading, setLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -41,41 +42,50 @@ export default function PmeDetailScreen() {
   const canReadInspections = permissions.includes('inspection.read')
   const canUpload = permissions.includes('inspection.attachments.manage') || permissions.includes('inspection.schedule')
   const canSchedule = canUpload && (role === 'agent' || role === 'admin')
+  const canCreateFieldReport = role === 'inspecteur' && permissions.includes('inspection.create')
 
   const load = useCallback(async () => {
-    if (inspectionOnlyAgent) {
-      setDetail(null)
-      setLoading(false)
-      return
-    }
     if (!Number.isSafeInteger(pmeId) || pmeId < 1) {
       setDetail(null)
       setError('Identifiant PME invalide.')
       return
     }
-    if (!online || !accessVerified || !canRead) {
+    if (!accessVerified || !canRead) {
       setDetail(null)
-      setError(!online ? 'Connexion requise pour revalider les accès à cette PME.' : '')
+      setError('')
+      return
+    }
+    if (!online) {
+      if (role === 'inspecteur' && session) {
+        const pme = (await readCachedPmes(session.user.id)).find(item => item.id === pmeId)
+        if (pme) setDetail({ pme, documents: [], dossierHistory: [], appointments: [], reports: [], physicalDocuments: [], attachments: [] })
+        setError(pme ? 'Fiche administrative en cache; les documents et historiques détaillés ne sont disponibles qu’après synchronisation.' : 'Cette PME n’a pas encore été chargée sur ce téléphone.')
+      }
       return
     }
     setLoading(true)
     setError('')
     try {
-      setDetail(await fetchPmeDetail(pmeId, permissions))
+      const pmeDetail = await fetchPmeDetail(pmeId, permissions)
+      setDetail(pmeDetail)
+      if (role === 'inspecteur' && session) {
+        const { cachePmes } = await import('@/src/lib/inspectionQueue')
+        await cachePmes(session.user.id, [pmeDetail.pme])
+      }
     } catch (reason) {
       setDetail(null)
       setError(reason instanceof Error ? reason.message : 'Chargement de la fiche PME impossible.')
     } finally {
       setLoading(false)
     }
-  }, [pmeId, inspectionOnlyAgent, online, accessVerified, canRead, permissions])
+  }, [pmeId, online, accessVerified, canRead, permissions, role, session])
 
   useFocusEffect(useCallback(() => {
     void load()
     return () => undefined
   }, [load]))
 
-  if (inspectionOnlyAgent) return <Redirect href="/(tabs)/inspections" />
+  // Inspector access to administrative data remains read-only; mutation controls use separate permissions.
 
   const attachFile = async (asset: UploadedAttachment) => {
     if (!online || !session) {
@@ -230,6 +240,15 @@ export default function PmeDetailScreen() {
           {!detail.documents.length && canReadDocuments ? <BodyText muted>Aucun document administratif visible.</BodyText> : null}
 
           <SectionTitle>Rendez-vous et inspections</SectionTitle>
+          {canCreateFieldReport ? <InspectorReportForm
+            pmeId={pmeId}
+            pme={detail.pme}
+            userId={session?.user.id || ''}
+            online={online}
+            draftId={draftParam}
+            inspectorName={session?.user.user_metadata?.full_name || session?.user.email || ''}
+            onSaved={async () => { setNotice('Rapport enregistré.'); await load() }}
+          /> : null}
           {!canReadInspections ? <BodyText muted>La permission inspection.read n’est pas accordée.</BodyText> : null}
           {detail.appointments.map(item => (
             <Card key={`appointment-${item.id}`}>
@@ -242,9 +261,15 @@ export default function PmeDetailScreen() {
           {detail.reports.map(report => (
             <Card key={`report-${report.id}`}>
               <Text style={styles.itemTitle}>Rapport — {report.inspection_date}</Text>
+              <Badge tone="green">Synchronisé</Badge>
               <Badge tone={report.result === 'CONFORME' ? 'green' : 'orange'}>{report.result.replaceAll('_', ' ')}</Badge>
+              <Text style={styles.meta}>Visite validée : {report.visited_at ? new Date(report.visited_at).toLocaleString('fr-FR') : 'heure non renseignée'}</Text>
+              <Text style={styles.meta}>Position : {report.visit_latitude != null && report.visit_longitude != null ? `${report.visit_latitude.toFixed(6)}, ${report.visit_longitude.toFixed(6)}` : report.visit_location_status === 'denied' ? 'GPS refusé' : 'non disponible'}</Text>
               <Text style={styles.meta}>Agent : {report.inspector_name}</Text>
               <BodyText>{report.observations}</BodyText>
+              {report.non_conformities ? <BodyText>Non-conformités : {report.non_conformities}</BodyText> : null}
+              {report.recommendations ? <BodyText>Recommandations : {report.recommendations}</BodyText> : null}
+              {report.follow_up ? <BodyText>Suites à donner : {report.follow_up}</BodyText> : null}
             </Card>
           ))}
           {!detail.appointments.length && !detail.reports.length && canReadInspections ? <BodyText muted>Aucun rendez-vous ou rapport accessible.</BodyText> : null}
@@ -307,6 +332,8 @@ export default function PmeDetailScreen() {
                 <Card key={`attachment-${attachment.id}`}>
                   <Text style={styles.itemTitle}>{attachment.file_name}</Text>
                   <Text style={styles.meta}>{attachment.mime_type} · {Math.ceil(attachment.file_size / 1024)} Ko</Text>
+                  <Text style={styles.meta}>{attachment.capture_source === 'camera' ? 'Preuve prise en direct' : 'Pièce importée / complémentaire'} · capture : {attachment.captured_at ? new Date(attachment.captured_at).toLocaleString('fr-FR') : 'heure non renseignée'}</Text>
+                  {attachment.capture_source === 'camera' ? <Text style={styles.meta}>GPS photo : {attachment.latitude != null && attachment.longitude != null ? `${attachment.latitude.toFixed(6)}, ${attachment.longitude.toFixed(6)}` : attachment.location_status === 'denied' ? 'autorisation refusée' : 'indisponible'}</Text> : null}
                   <ActionButton
                     label="Ouvrir la pièce privée"
                     secondary
@@ -347,6 +374,138 @@ function InfoRow({ label, value }: { label: string; value: string | null }) {
   return <View style={styles.infoRow}><Text style={styles.label}>{label}</Text><Text selectable style={styles.value}>{value}</Text></View>
 }
 
+function InspectorReportForm({ pmeId, pme, userId, online, inspectorName, draftId, onSaved }: {
+  pmeId: number
+  pme: Detail['pme']
+  userId: string
+  online: boolean
+  draftId?: string
+  inspectorName: string
+  onSaved: () => Promise<void>
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [result, setResult] = useState('CONFORME')
+  const [observations, setObservations] = useState('')
+  const [nonConformities, setNonConformities] = useState('')
+  const [recommendations, setRecommendations] = useState('')
+  const [followUp, setFollowUp] = useState('')
+  const [files, setFiles] = useState<UploadedAttachment[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [visitAt, setVisitAt] = useState<string | null>(null)
+  const [visitLocation, setVisitLocation] = useState<{ latitude: number; longitude: number } | null>(null)
+  const [locationStatus, setLocationStatus] = useState<'captured' | 'denied' | 'unavailable'>('unavailable')
+  const [localDraftId, setLocalDraftId] = useState<string | undefined>(draftId)
+  useEffect(() => {
+    if (!draftId || !userId) return
+    void readInspectionQueue(userId).then(entries => {
+      const draft = entries.find(item => item.operationId === draftId && item.pmeId === pmeId)
+      if (!draft) return
+      setLocalDraftId(draft.operationId); setResult(draft.report.result); setObservations(draft.report.observations)
+      setNonConformities(draft.report.nonConformities); setRecommendations(draft.report.recommendations); setFollowUp(draft.report.followUp)
+      setVisitAt(draft.report.visitedAt); setVisitLocation(draft.report.visitLatitude != null && draft.report.visitLongitude != null ? { latitude: draft.report.visitLatitude, longitude: draft.report.visitLongitude } : null)
+      setLocationStatus(draft.report.visitLocationStatus); setFiles(draft.photos as unknown as UploadedAttachment[]); setExpanded(true)
+    }).catch(() => setError('Impossible de charger le brouillon local.'))
+  }, [draftId, pmeId, userId])
+  const startVisit = async () => {
+    setVisitAt(new Date().toISOString())
+    setError('')
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync()
+      if (!permission.granted) { setVisitLocation(null); setLocationStatus('denied'); setNotice('Visite horodatée; autorisation GPS refusée, aucune position enregistrée.'); return }
+      const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+      setVisitLocation({ latitude: location.coords.latitude, longitude: location.coords.longitude })
+      setLocationStatus('captured')
+      setNotice('Position GPS réelle obtenue pour cette visite.')
+    } catch {
+      setVisitLocation(null); setLocationStatus('unavailable'); setNotice('Visite horodatée; GPS indisponible, aucune position enregistrée.')
+    }
+  }
+  const capture = async () => {
+    const permission = await ImagePicker.requestCameraPermissionsAsync()
+    if (!permission.granted) { setError('Autorisation caméra refusée.'); return }
+    const photo = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 })
+    if (!photo.canceled) {
+      const capturedAt = new Date().toISOString()
+      let photoLocation = { latitude: null as number | null, longitude: null as number | null, status: 'unavailable' as 'captured' | 'denied' | 'unavailable' }
+      try {
+        const permission = await Location.requestForegroundPermissionsAsync()
+        if (!permission.granted) photoLocation.status = 'denied'
+        else {
+          const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+          photoLocation = { latitude: position.coords.latitude, longitude: position.coords.longitude, status: 'captured' }
+        }
+      } catch { photoLocation.status = 'unavailable' }
+      setFiles(current => [...current, { ...photo.assets[0], captureSource: 'camera', capturedAt, latitude: photoLocation.latitude, longitude: photoLocation.longitude, locationStatus: photoLocation.status }])
+      setNotice(photoLocation.status === 'captured' ? 'Preuve caméra prise avec une position GPS réelle.' : photoLocation.status === 'denied' ? 'Photo caméra enregistrée sans GPS : autorisation refusée.' : 'Photo caméra enregistrée sans GPS : position indisponible.')
+    }
+  }
+  const gallery = async () => {
+    const selected = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, quality: 1 })
+    if (!selected.canceled) setFiles(current => [...current, ...selected.assets.map(asset => ({ ...asset, captureSource: 'gallery' as const, locationStatus: 'unavailable' as const }))])
+  }
+  const submit = async () => {
+    if (!observations.trim()) { setError('Les observations sont obligatoires.'); return }
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const visitedAt = visitAt || new Date().toISOString()
+      const reportData = { result, observations, inspectionDate: visitedAt.slice(0, 10), inspectorName, visitedAt, recommendations, followUp, nonConformities, visitLatitude: visitLocation?.latitude ?? null, visitLongitude: visitLocation?.longitude ?? null, visitLocationStatus: locationStatus }
+      if (localDraftId) await replaceQueuedInspectionPhotos(userId, localDraftId, files)
+      const queued = localDraftId
+        ? await updateQueuedInspection(userId, localDraftId, { report: reportData, status: 'pending', error: undefined })
+        : await enqueueInspection({ userId, pme, pmeId, report: reportData }, files)
+      if (!queued) throw new Error('Le brouillon local n’existe plus sur ce téléphone.')
+      if (!online) {
+        setNotice(`Brouillon enregistré localement · ${queued.photos.length} photo(s) en attente de synchronisation.`)
+        setExpanded(false)
+      } else {
+        await syncPendingInspections(userId)
+        const pending = (await readInspectionQueue(userId)).find(item => item.operationId === queued.operationId)
+        if (pending) throw new Error(pending.error || 'Le serveur n’a pas confirmé toutes les photos; la file locale les conserve pour une nouvelle tentative.')
+        setNotice('Rapport et pièces confirmés sur le serveur.')
+        setExpanded(false)
+        await onSaved()
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Enregistrement du rapport impossible.')
+      setNotice('Le rapport ou certaines photos ne sont pas confirmés sur le serveur. Gardez cette fiche ouverte et réessayez.')
+    } finally { setBusy(false) }
+  }
+  const saveDraft = async () => {
+    if (!userId) { setError('Aucun compte inspecteur actif.'); return }
+    setBusy(true); setError('')
+    try {
+      const visitedAt = visitAt || new Date().toISOString()
+      const reportData = { result, observations, inspectionDate: visitedAt.slice(0, 10), inspectorName, visitedAt, recommendations, followUp, nonConformities, visitLatitude: visitLocation?.latitude ?? null, visitLongitude: visitLocation?.longitude ?? null, visitLocationStatus: locationStatus }
+      if (localDraftId) await replaceQueuedInspectionPhotos(userId, localDraftId, files)
+      const draft = localDraftId
+        ? await updateQueuedInspection(userId, localDraftId, { report: reportData, status: 'local_draft', error: undefined })
+        : await enqueueInspection({ userId, pme, pmeId, report: reportData }, files, 'local_draft')
+      if (!draft) throw new Error('Impossible de sauvegarder le brouillon sur ce téléphone.')
+      setLocalDraftId(draft.operationId); setNotice('Brouillon local enregistré sur ce téléphone.'); setExpanded(false)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Échec de sauvegarde du brouillon local.') }
+    finally { setBusy(false) }
+  }
+  return <Card>
+    <SectionTitle>Inspection de cette PME</SectionTitle>
+    {!expanded ? <ActionButton label="Créer un rapport d’inspection" onPress={() => setExpanded(true)} /> : <View style={styles.reportForm}>
+      <ActionButton label={visitAt ? 'Actualiser la position GPS de la visite' : 'Commencer la visite et relever le GPS'} onPress={() => void startVisit()} secondary />
+      <Text style={styles.meta}>Heure de validation de visite : {visitAt ? new Date(visitAt).toLocaleString('fr-FR') : 'non validée'} · GPS : {visitLocation ? `${visitLocation.latitude.toFixed(6)}, ${visitLocation.longitude.toFixed(6)}` : locationStatus === 'denied' ? 'autorisation refusée' : 'indisponible'} · champs administratifs en lecture seule</Text>
+      <View style={styles.actions}>{['CONFORME', 'NON_CONFORME', 'REINSPECTION_REQUISE'].map(value => <Pressable key={value} onPress={() => setResult(value)} style={[styles.resultChoice, result === value && styles.resultChoiceSelected]}><Text>{value.replaceAll('_', ' ')}</Text></Pressable>)}</View>
+      <TextInput style={[styles.input, styles.multiline]} value={observations} onChangeText={setObservations} placeholder="Observations et constats" multiline />
+      <TextInput style={[styles.input, styles.multiline]} value={nonConformities} onChangeText={setNonConformities} placeholder="Non-conformités constatées" multiline />
+      <TextInput style={[styles.input, styles.multiline]} value={recommendations} onChangeText={setRecommendations} placeholder="Recommandations" multiline />
+      <TextInput style={[styles.input, styles.multiline]} value={followUp} onChangeText={setFollowUp} placeholder="Suites à donner" multiline />
+      <View style={styles.actions}><ActionButton label="Ouvrir l’appareil photo" onPress={() => void capture().catch(reason => setError(String(reason)))} secondary /><ActionButton label="Importer depuis la galerie" onPress={() => void gallery().catch(reason => setError(String(reason)))} secondary /></View>
+      <Text style={styles.meta}>Une photo caméra est la preuve de présence; une image de galerie reste une pièce complémentaire.</Text>
+      {files.map((file, index) => <View key={`${file.uri}-${index}`} style={styles.photoRow}><Image source={{ uri: file.uri }} style={styles.preview} /><Text style={styles.meta}>{file.captureSource === 'camera' ? `Preuve caméra · capture ${file.capturedAt ? new Date(file.capturedAt).toLocaleString('fr-FR') : 'heure inconnue'}` : 'Pièce complémentaire · galerie'}</Text><Pressable onPress={() => setFiles(current => current.filter((_, itemIndex) => itemIndex !== index))}><Text style={styles.remove}>Supprimer</Text></Pressable></View>)}
+      {notice ? <BodyText>{notice}</BodyText> : null}{error ? <ErrorState message={error} /> : null}
+      <View style={styles.actions}><ActionButton label="Annuler" secondary onPress={() => setExpanded(false)} /><ActionButton label="Enregistrer brouillon local" secondary loading={busy} onPress={() => void saveDraft()} /><ActionButton label="Soumettre le rapport" loading={busy} onPress={() => void submit()} /></View>
+    </View>}
+  </Card>
+}
+
 const styles = StyleSheet.create({
   back: { minHeight: 40, justifyContent: 'center', alignSelf: 'flex-start' },
   backText: { color: colors.green, fontSize: 15, fontWeight: '800' },
@@ -355,4 +514,13 @@ const styles = StyleSheet.create({
   infoRow: { gap: 2 },
   label: { color: colors.muted, fontSize: 11, fontWeight: '700' },
   value: { color: colors.ink, fontSize: 14, lineHeight: 20 },
+  input: { minHeight: 46, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: colors.line, borderRadius: 10, color: colors.ink, backgroundColor: colors.white, fontSize: 15 },
+  multiline: { minHeight: 82, textAlignVertical: 'top' },
+  reportForm: { gap: 10 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  resultChoice: { padding: 9, borderRadius: 9, backgroundColor: colors.line },
+  resultChoiceSelected: { backgroundColor: '#dcebe2', borderColor: colors.green, borderWidth: 1 },
+  photoRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  preview: { width: 56, height: 56, borderRadius: 8 },
+  remove: { color: '#a33', fontSize: 12, fontWeight: '700' },
 })

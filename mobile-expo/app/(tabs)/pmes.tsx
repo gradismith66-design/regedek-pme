@@ -1,18 +1,19 @@
 import { useCallback, useState } from 'react'
-import { Redirect, useFocusEffect, useRouter } from 'expo-router'
+import { useFocusEffect, useRouter } from 'expo-router'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 
 import { useAuth } from '@/src/auth/AuthProvider'
-import { isInspectionOnlyRole } from '@/src/auth/inspectionAccess'
 import { Badge, BodyText, Card, ErrorState, Header, LoadingState, Page } from '@/src/components/Ui'
 import { authorizationLabels, fetchPmes, type Pme } from '@/src/lib/data'
+import { cachePmes, readCachedPmes } from '@/src/lib/inspectionQueue'
 import { colors } from '@/src/theme'
 
 export default function PmesScreen() {
   const router = useRouter()
-  const { accessVerified, permissions, online, role } = useAuth()
-  const inspectionOnlyAgent = isInspectionOnlyRole(role)
+  const { accessVerified, permissions, online, session, role } = useAuth()
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
+  const [archivedOnly, setArchivedOnly] = useState(false)
   const [rows, setRows] = useState<Pme[]>([])
   const [count, setCount] = useState(0)
   const [page, setPage] = useState(0)
@@ -22,19 +23,29 @@ export default function PmesScreen() {
   const pageSize = 30
 
   const load = useCallback(async () => {
-    if (inspectionOnlyAgent || !online || !accessVerified || !canRead) {
-      setRows([])
-      setCount(0)
+    if (!accessVerified || !canRead || !session) {
+      setRows([]); setCount(0); setLoading(false); setError('')
+      return
+    }
+    if (!online) {
+      if (role === 'inspecteur') {
+        const cached = await readCachedPmes(session.user.id)
+        const term = search.trim().toLocaleLowerCase('fr')
+        const filtered = cached.filter(pme => (!term || [pme.nom, pme.authorization_reference, String(pme.id)].some(value => value?.toLocaleLowerCase('fr').includes(term)))
+          && (!statusFilter || pme[statusFilter.startsWith('authorization:') ? 'authorization_status' : 'dossier_status'] === statusFilter.split(':')[1])
+          && (!archivedOnly || Boolean(pme.archived_at)))
+        setRows(filtered.slice(page * pageSize, (page + 1) * pageSize)); setCount(filtered.length); setError('Données mises en cache sur ce téléphone; la liste complète nécessite une première synchronisation en ligne.')
+      } else { setRows([]); setCount(0); setError('Connecte-toi au réseau pour revalider l’accès aux PME.') }
       setLoading(false)
-      setError(!online ? 'Connecte-toi au réseau pour revalider l’accès aux PME.' : '')
       return
     }
     setLoading(true)
     setError('')
     try {
-      const result = await fetchPmes(search, page * pageSize, pageSize)
+      const result = await fetchPmes(search, page * pageSize, pageSize, role === 'inspecteur', statusFilter, archivedOnly)
       setRows(result.rows)
       setCount(result.count)
+      if (role === 'inspecteur') await cachePmes(session.user.id, result.rows)
     } catch (reason) {
       setRows([])
       setCount(0)
@@ -42,14 +53,14 @@ export default function PmesScreen() {
     } finally {
       setLoading(false)
     }
-  }, [inspectionOnlyAgent, online, accessVerified, canRead, search, page])
+  }, [online, accessVerified, canRead, search, page, role, session, pageSize, statusFilter, archivedOnly])
 
   useFocusEffect(useCallback(() => {
     void load()
     return () => undefined
   }, [load]))
 
-  if (inspectionOnlyAgent) return <Redirect href="/(tabs)/inspections" />
+  // Inspector role has read-only access to the complete PME register.
 
   return (
     <Page>
@@ -66,6 +77,19 @@ export default function PmesScreen() {
         style={styles.search}
         returnKeyType="search"
       />
+      {role === 'inspecteur' ? <View style={styles.filters}>
+        {[['', 'Tous'], ['dossier:EN_COURS_DE_VERIFICATION', 'En cours de traitement'], ['authorization:EN_ETUDE_ADMINISTRATIVE', 'Étude administrative'], ['authorization:EN_ATTENTE_INSPECTION', 'Attente inspection'], ['authorization:EN_ATTENTE_SIGNATURE', 'Attente signature'], ['authorization:AUTORISE', 'Autorisé'], ['authorization:NON_CONFORME', 'Non conforme'], ['authorization:EXPIRE', 'Expiré']].map(([value, label]) => <Pressable key={value || 'all'} onPress={() => { setStatusFilter(value); setArchivedOnly(false); setPage(0) }} style={[styles.filterChip, statusFilter === value && !archivedOnly && styles.filterChipSelected]}><Text style={styles.filterText}>{label}</Text></Pressable>)}
+        <Pressable onPress={() => { setArchivedOnly(value => !value); setStatusFilter(''); setPage(0) }} style={[styles.filterChip, archivedOnly && styles.filterChipSelected]}><Text style={styles.filterText}>{archivedOnly ? 'PME archivées ✓' : 'PME archivées'}</Text></Pressable>
+      </View> : null}
+      {role === 'inspecteur' && online && session ? <Pressable accessibilityRole="button" onPress={() => void (async () => {
+        setLoading(true); setError('')
+        try {
+          const all = await fetchPmes('', 0, 1000, true)
+          await cachePmes(session.user.id, all.rows)
+          setError(`${all.count} PME chargées sur ce téléphone pour consultation hors connexion.`)
+        } catch (reason) { setError(reason instanceof Error ? reason.message : 'Mise en cache impossible.') }
+        finally { setLoading(false) }
+      })()} style={styles.offlineCacheButton}><Text style={styles.pageButtonText}>Charger le registre pour le mode hors connexion</Text></Pressable> : null}
       {loading && !rows.length ? <LoadingState label="Chargement des PME…" /> : null}
       {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
       {!loading && !error && !rows.length ? <BodyText muted>Aucune PME accessible ne correspond à la recherche.</BodyText> : null}
@@ -109,6 +133,7 @@ function PmeCard({ pme, onPress }: { pme: Pme; onPress: () => void }) {
         </View>
         <Text style={styles.pmeType}>{pme.type || 'Type non renseigné'}{pme.communes ? ` · ${pme.communes}` : ''}</Text>
         <Badge tone={tone}>{authorizationLabels[status] || 'Statut non renseigné'}</Badge>
+        {pme.dossier_status ? <Text style={styles.pmeType}>Dossier : {pme.dossier_status.replaceAll('_', ' ').toLocaleLowerCase('fr')}</Text> : null}
       </Card>
     </Pressable>
   )
@@ -125,4 +150,9 @@ const styles = StyleSheet.create({
   pageButton: { minHeight: 42, justifyContent: 'center', paddingHorizontal: 10 },
   pageButtonText: { color: colors.green, fontSize: 13, fontWeight: '800' },
   pageCount: { color: colors.muted, fontSize: 12 },
+  offlineCacheButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 10, borderRadius: 9, backgroundColor: '#eaf4ed' },
+  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  filterChip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 9, borderRadius: 18, backgroundColor: colors.line },
+  filterChipSelected: { backgroundColor: '#cfe5d7' },
+  filterText: { color: colors.ink, fontSize: 11, fontWeight: '700' },
 })

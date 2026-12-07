@@ -34,6 +34,12 @@
       "expo-router",
       "expo-secure-store",
       [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "REGEDEK PME utilise ta position pendant une inspection lorsque tu l’autorises."
+        }
+      ],
+      [
         "expo-image-picker",
         {
           "photosPermission": "REGEDEK PME accède aux photos choisies pour joindre une pièce à une inspection.",

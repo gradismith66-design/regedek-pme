@@ -21,6 +21,7 @@ export type Pme = {
   email: string | null
   dossier_observations: string | null
   authorization_observations: string | null
+  archived_at?: string | null
 }
 
 export type Appointment = {
@@ -45,6 +46,13 @@ export type InspectionReport = {
   result: string
   observations: string
   inspection_date: string
+  visited_at?: string | null
+  visit_latitude?: number | null
+  visit_longitude?: number | null
+  visit_location_status?: 'captured' | 'denied' | 'unavailable'
+  recommendations?: string | null
+  follow_up?: string | null
+  non_conformities?: string | null
   inspector_id: string | null
   inspector_name: string
   created_at: string
@@ -60,6 +68,11 @@ export type InspectionAttachment = {
   mime_type: string
   file_size: number
   uploaded_at: string
+  capture_source?: 'camera' | 'gallery'
+  captured_at?: string | null
+  latitude?: number | null
+  longitude?: number | null
+  location_status?: 'captured' | 'denied' | 'unavailable'
 }
 
 export type InspectorDashboardStats = {
@@ -70,7 +83,25 @@ export type InspectorDashboardStats = {
   non_compliant_pmes: number
 }
 
-export type UploadedAttachment = ImagePickerAsset | DocumentPickerAsset
+export type UploadedAttachment = (ImagePickerAsset | DocumentPickerAsset) & {
+  captureSource?: 'camera' | 'gallery'
+  capturedAt?: string
+  latitude?: number | null
+  longitude?: number | null
+  locationStatus?: 'captured' | 'denied' | 'unavailable'
+}
+export type InspectionUploadInput = {
+  uri: string
+  name?: string
+  fileName?: string | null
+  mimeType?: string
+  captureSource?: 'camera' | 'gallery'
+  capturedAt?: string
+  latitude?: number | null
+  longitude?: number | null
+  locationStatus?: 'captured' | 'denied' | 'unavailable'
+  localId?: string
+}
 
 export const authorizationLabels: Record<string, string> = {
   EXPIRE: 'Expiré',
@@ -97,14 +128,21 @@ function assertBackend() {
   return supabase
 }
 
-export async function fetchPmes(search: string, from = 0, pageSize = 30) {
+export async function fetchPmes(search: string, from = 0, pageSize = 30, includeArchived = false, statusFilter = '', archivedOnly = false) {
   const client = assertBackend()
   let query = client.from('pmes')
-    .select('id,nom,type,authorization_status,dossier_status,authorization_reference,authorization_expiry_date,adresse,communes,contact,tel,email,dossier_observations,authorization_observations', { count: 'exact' })
-    .is('archived_at', null)
+    .select('id,nom,type,authorization_status,dossier_status,authorization_reference,authorization_expiry_date,adresse,communes,contact,tel,email,dossier_observations,authorization_observations,archived_at', { count: 'exact' })
     .order('nom', { ascending: true })
     .range(from, from + pageSize - 1)
-  if (search.trim()) query = query.ilike('nom', `%${search.trim()}%`)
+  if (search.trim()) {
+    const term = search.trim().replace(/[(),]/g, ' ')
+    const exactId = /^\d+$/.test(term) ? `,id.eq.${term}` : ''
+    query = query.or(`nom.ilike.%${term}%,num_aut.ilike.%${term}%,authorization_reference.ilike.%${term}%${exactId}`)
+  }
+  if (!includeArchived) query = query.is('archived_at', null)
+  if (archivedOnly) query = query.not('archived_at', 'is', null)
+  if (statusFilter.startsWith('authorization:')) query = query.eq('authorization_status', statusFilter.slice('authorization:'.length))
+  if (statusFilter.startsWith('dossier:')) query = query.eq('dossier_status', statusFilter.slice('dossier:'.length))
   const { data, error, count } = await query
   if (error) throw error
   return { rows: (data ?? []) as Pme[], count: count ?? 0 }
@@ -119,7 +157,7 @@ export async function fetchDashboard(canReadInspections = true) {
       : Promise.resolve({ data: null, count: 0, error: null }),
     canReadInspections
       ? client.from('pme_inspection_reports')
-        .select('id,pme_id,appointment_id,result,observations,inspection_date,inspector_id,inspector_name,created_at')
+        .select('id,pme_id,appointment_id,result,observations,inspection_date,visited_at,visit_latitude,visit_longitude,visit_location_status,recommendations,follow_up,non_conformities,inspector_id,inspector_name,created_at')
         .order('created_at', { ascending: false })
         .limit(5)
       : Promise.resolve({ data: [], error: null }),
@@ -160,14 +198,14 @@ export async function fetchAppointmentsAndReports(inspectorOnly = false) {
       .order('scheduled_at', { ascending: true })
       .limit(100),
     client.from('pme_inspection_reports')
-      .select('id,pme_id,appointment_id,result,observations,inspection_date,inspector_id,inspector_name,created_at')
+      .select('id,pme_id,appointment_id,result,observations,inspection_date,visited_at,visit_latitude,visit_longitude,visit_location_status,recommendations,follow_up,non_conformities,inspector_id,inspector_name,created_at')
       .order('created_at', { ascending: false })
       .limit(50),
     inspectorOnly
       ? client.rpc('inspector_assigned_pmes')
       : Promise.resolve({ data: [], error: null }),
     client.from('pme_inspection_attachments')
-      .select('id,pme_id,appointment_id,report_id,storage_path,file_name,mime_type,file_size,uploaded_at')
+      .select('id,pme_id,appointment_id,report_id,storage_path,file_name,mime_type,file_size,uploaded_at,capture_source,captured_at,latitude,longitude,location_status')
       .eq('is_active', true)
       .order('uploaded_at', { ascending: false })
       .limit(100),
@@ -209,9 +247,9 @@ export async function updateAssignedInspectionAppointment(
 
 export async function createInspectionReport(
   pmeId: number,
-  appointmentId: number,
+  appointmentId: number | null,
   userId: string,
-  report: { result: string; observations: string; inspectionDate: string; inspectorName: string },
+  report: { result: string; observations: string; inspectionDate: string; inspectorName: string; visitedAt?: string; recommendations?: string; followUp?: string; nonConformities?: string; visitLatitude?: number | null; visitLongitude?: number | null; visitLocationStatus?: 'captured' | 'denied' | 'unavailable'; clientOperationId?: string },
 ) {
   const client = assertBackend()
   const { data: userResult, error: userError } = await client.auth.getUser()
@@ -227,15 +265,42 @@ export async function createInspectionReport(
   if (!report.observations.trim() || !report.inspectorName.trim()) {
     throw new Error('Le résultat, les observations et le nom de l’inspecteur sont obligatoires.')
   }
+  if (report.clientOperationId) {
+    const { data, error } = await client.rpc('save_inspector_visit_report', {
+      p_operation_id: report.clientOperationId,
+      p_pme_id: pmeId,
+      p_result: report.result,
+      p_observations: report.observations.trim(),
+      p_inspection_date: report.inspectionDate,
+      p_inspector_name: report.inspectorName.trim(),
+      p_visited_at: report.visitedAt || null,
+      p_recommendations: report.recommendations?.trim() || '',
+      p_follow_up: report.followUp?.trim() || '',
+      p_non_conformities: report.nonConformities?.trim() || '',
+      p_visit_latitude: report.visitLatitude ?? null,
+      p_visit_longitude: report.visitLongitude ?? null,
+      p_visit_location_status: report.visitLocationStatus || 'unavailable',
+    })
+    if (error) throw error
+    return data as InspectionReport
+  }
   const { data, error } = await client.from('pme_inspection_reports').insert({
     pme_id: pmeId,
+    client_operation_id: report.clientOperationId || Crypto.randomUUID(),
     appointment_id: appointmentId,
     result: report.result,
     observations: report.observations.trim(),
     inspection_date: report.inspectionDate,
+    visited_at: report.visitedAt || null,
+    visit_latitude: report.visitLatitude ?? null,
+    visit_longitude: report.visitLongitude ?? null,
+    visit_location_status: report.visitLocationStatus || 'unavailable',
     inspector_id: userId,
     inspector_name: report.inspectorName.trim(),
-  }).select('id,pme_id,appointment_id,result,observations,inspection_date,inspector_id,inspector_name,created_at').single()
+    recommendations: report.recommendations?.trim() || '',
+    follow_up: report.followUp?.trim() || '',
+    non_conformities: report.nonConformities?.trim() || '',
+  }).select('id,pme_id,appointment_id,result,observations,inspection_date,visited_at,visit_latitude,visit_longitude,visit_location_status,recommendations,follow_up,non_conformities,inspector_id,inspector_name,created_at').single()
   if (error) throw error
   return data as InspectionReport
 }
@@ -290,7 +355,7 @@ export async function fetchPmeDetail(id: number, permissions: string[] = []) {
   }
   const client = assertBackend()
   const { data: pme, error: pmeError } = await client.from('pmes')
-    .select('id,nom,type,authorization_status,dossier_status,authorization_reference,authorization_expiry_date,adresse,communes,contact,tel,email,dossier_observations,authorization_observations')
+    .select('id,nom,type,authorization_status,dossier_status,authorization_reference,authorization_expiry_date,adresse,communes,contact,tel,email,dossier_observations,authorization_observations,archived_at')
     .eq('id', id)
     .maybeSingle()
   if (pmeError) throw pmeError
@@ -313,7 +378,7 @@ export async function fetchPmeDetail(id: number, permissions: string[] = []) {
       .eq('pme_id', id)
       .order('scheduled_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
     canReadInspections ? client.from('pme_inspection_reports')
-      .select('id,pme_id,appointment_id,result,observations,inspection_date,inspector_id,inspector_name,created_at')
+      .select('id,pme_id,appointment_id,result,observations,inspection_date,visited_at,visit_latitude,visit_longitude,visit_location_status,recommendations,follow_up,non_conformities,inspector_id,inspector_name,created_at')
       .eq('pme_id', id)
       .order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
     canReadInspections ? client.from('pme_physical_inspection_documents')
@@ -321,7 +386,7 @@ export async function fetchPmeDetail(id: number, permissions: string[] = []) {
       .eq('pme_id', id)
       .order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
     canReadInspections ? client.from('pme_inspection_attachments')
-      .select('id,pme_id,appointment_id,report_id,storage_path,file_name,mime_type,file_size,is_active,uploaded_at')
+      .select('id,pme_id,appointment_id,report_id,storage_path,file_name,mime_type,file_size,is_active,uploaded_at,capture_source,captured_at,latitude,longitude,location_status')
       .eq('pme_id', id)
       .eq('is_active', true)
       .order('uploaded_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
@@ -351,7 +416,7 @@ export async function uploadInspectionAttachment(
   pmeId: number,
   reportId: number,
   userId: string,
-  asset: UploadedAttachment,
+  asset: InspectionUploadInput,
 ) {
   const client = assertBackend()
   const { data: userResult, error: userError } = await client.auth.getUser()
@@ -380,12 +445,20 @@ export async function uploadInspectionAttachment(
   const safeName = fileName.normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9._-]/g, '_')
-  const path = `${pmeId}/report-${reportId}/${Crypto.randomUUID()}-${safeName}`
+  const path = `${pmeId}/report-${reportId}/${asset.localId || Crypto.randomUUID()}-${safeName}`
+  const { data: existingMetadata, error: existingError } = await client.from('pme_inspection_attachments')
+    .select('id').eq('storage_path', path).maybeSingle()
+  if (existingError) throw existingError
+  if (existingMetadata) return
   const { error: uploadError } = await client.storage.from('pme-inspection-files').upload(path, bytes, {
     contentType: mimeType,
     upsert: false,
   })
-  if (uploadError) throw uploadError
+  if (uploadError) {
+    const duplicateObject = String((uploadError as { statusCode?: string | number }).statusCode) === '409'
+      || /already exists|duplicate/i.test(uploadError.message)
+    if (!duplicateObject) throw uploadError
+  }
 
   const { error: metadataError } = await client.from('pme_inspection_attachments').insert({
     pme_id: pmeId,
@@ -395,6 +468,11 @@ export async function uploadInspectionAttachment(
     mime_type: mimeType,
     file_size: bytes.byteLength,
     uploaded_by: userId,
+    capture_source: asset.captureSource || 'gallery',
+    captured_at: asset.capturedAt || null,
+    latitude: asset.latitude ?? null,
+    longitude: asset.longitude ?? null,
+    location_status: asset.locationStatus || 'unavailable',
   })
   if (metadataError) {
     throw new Error(`Le stockage a accepté le fichier, mais le serveur a refusé ses métadonnées. Le fichier peut être orphelin et nécessite une vérification : ${metadataError.message}`)

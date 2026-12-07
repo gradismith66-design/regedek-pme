@@ -9,6 +9,15 @@ import { isInspectionOnlyRole } from '@/src/auth/inspectionAccess'
 import { ActionButton, Badge, BodyText, Card, ErrorState, Header, LoadingState, Page, SectionTitle } from '@/src/components/Ui'
 import { createInspectionReport, fetchAppointmentsAndReports, openPrivateFile, updateAssignedInspectionAppointment, uploadInspectionAttachment, type Appointment, type AssignedPme, type InspectionAttachment, type InspectionReport, type UploadedAttachment } from '@/src/lib/data'
 import { colors } from '@/src/theme'
+import { readInspectionQueue, type QueuedInspection } from '@/src/lib/inspectionQueue'
+
+const queueStatusLabels = {
+  local_draft: 'Brouillon local',
+  pending: 'En attente',
+  syncing: 'Synchronisation en cours',
+  synced: 'Synchronisé',
+  failed: 'Échec de synchronisation',
+}
 
 export default function InspectionsScreen() {
   const router = useRouter()
@@ -22,10 +31,12 @@ export default function InspectionsScreen() {
   const [activeReportAppointment, setActiveReportAppointment] = useState<number | null>(null)
   const [activeStatus, setActiveStatus] = useState('PLANIFIEE')
   const [feedback, setFeedback] = useState('')
+  const [localReports, setLocalReports] = useState<QueuedInspection[]>([])
   const canRead = permissions.includes('inspection.read')
   const inspectionOnlyAgent = isInspectionOnlyRole(role)
 
   const load = useCallback(async () => {
+    if (inspectionOnlyAgent && session) setLocalReports(await readInspectionQueue(session.user.id))
     if (!online || !accessVerified || !canRead) {
       setAppointments([])
       setReports([])
@@ -50,7 +61,7 @@ export default function InspectionsScreen() {
     } finally {
       setLoading(false)
     }
-  }, [online, accessVerified, canRead, inspectionOnlyAgent])
+  }, [online, accessVerified, canRead, inspectionOnlyAgent, session])
 
   useFocusEffect(useCallback(() => {
     void load()
@@ -72,6 +83,16 @@ export default function InspectionsScreen() {
       {loading && !appointments.length && !reports.length ? <LoadingState label="Chargement des inspections…" /> : null}
       {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
       {feedback ? <BodyText>{feedback}</BodyText> : null}
+      {inspectionOnlyAgent && localReports.length ? <>
+        <SectionTitle>Rapports locaux et synchronisation</SectionTitle>
+        {localReports.map(item => <Card key={item.operationId}>
+          <Text style={styles.title}>{item.pme.nom} · {new Date(item.report.visitedAt).toLocaleString('fr-FR')}</Text>
+          <Badge tone={item.status === 'failed' ? 'orange' : item.status === 'syncing' ? 'blue' : 'orange'}>{queueStatusLabels[item.status]}</Badge>
+          <Text style={styles.body}>{item.photos.length} photo(s) · {item.photos.filter(photo => photo.uploaded).length} téléversée(s)</Text>
+          {item.error ? <Text style={styles.body}>{item.error}</Text> : null}
+          {item.status === 'local_draft' ? <ActionButton label="Reprendre le brouillon" secondary onPress={() => router.push(`/pmes/${item.pmeId}?draft=${item.operationId}`)} /> : null}
+        </Card>)}
+      </> : null}
       <View style={styles.statusTabs}>
         {appointmentStatuses.map(status => (
           <Pressable key={status} accessibilityRole="tab" accessibilityState={{ selected: activeStatus === status }} onPress={() => setActiveStatus(status)} style={[styles.statusTab, activeStatus === status && styles.statusTabSelected]}>
@@ -98,7 +119,11 @@ export default function InspectionsScreen() {
             <View style={styles.reportSummary}>
               <Text style={styles.body}>Réalisation : {report.inspection_date} · {report.inspector_name}</Text>
               <Badge tone={report.result.startsWith('CONFORME') ? 'green' : 'orange'}>{resultLabels[report.result] || report.result}</Badge>
+              <Text style={styles.body}>Visite : {report.visited_at ? new Date(report.visited_at).toLocaleString('fr-FR') : report.inspection_date} · Position : {report.visit_latitude != null && report.visit_longitude != null ? `${report.visit_latitude.toFixed(6)}, ${report.visit_longitude.toFixed(6)}` : report.visit_location_status === 'denied' ? 'GPS refusé' : 'indisponible'}</Text>
               <Text style={styles.body}>{report.observations}</Text>
+              {report.non_conformities ? <Text style={styles.body}>Non-conformités : {report.non_conformities}</Text> : null}
+              {report.recommendations ? <Text style={styles.body}>Recommandations : {report.recommendations}</Text> : null}
+              {report.follow_up ? <Text style={styles.body}>Suites : {report.follow_up}</Text> : null}
             </View>
           ) : null}
           {attachments.filter(file => file.appointment_id === item.id || (report && file.report_id === report.id)).map(file => (
@@ -144,8 +169,13 @@ export default function InspectionsScreen() {
           <Card>
             <Text style={styles.title}>PME {report.pme_id}</Text>
             <Text style={styles.meta}>{report.inspection_date} · {report.inspector_name}</Text>
+            <Badge tone="green">Synchronisé</Badge>
             <Badge tone={report.result.startsWith('CONFORME') ? 'green' : 'orange'}>{resultLabels[report.result] || report.result.replaceAll('_', ' ')}</Badge>
+            <Text style={styles.body}>Visite : {report.visited_at ? new Date(report.visited_at).toLocaleString('fr-FR') : report.inspection_date} · Position : {report.visit_latitude != null && report.visit_longitude != null ? `${report.visit_latitude.toFixed(6)}, ${report.visit_longitude.toFixed(6)}` : report.visit_location_status === 'denied' ? 'GPS refusé' : 'indisponible'}</Text>
             <Text style={styles.body}>{report.observations}</Text>
+            {report.non_conformities ? <Text style={styles.body}>Non-conformités : {report.non_conformities}</Text> : null}
+            {report.recommendations ? <Text style={styles.body}>Recommandations : {report.recommendations}</Text> : null}
+            {report.follow_up ? <Text style={styles.body}>Suites : {report.follow_up}</Text> : null}
           </Card>
         )
         return inspectionOnlyAgent

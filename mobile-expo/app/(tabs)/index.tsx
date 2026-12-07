@@ -86,6 +86,7 @@ export default function HomeScreen() {
             ))}
           </View>
           <BodyText muted>Statistiques globales en lecture seule. Les inspections et informations détaillées restent limitées aux affectations du compte.</BodyText>
+          <ActionButton label="Consulter la liste des PME" onPress={() => router.push('/(tabs)/pmes')} secondary />
           <ActionButton label="Consulter mes inspections" onPress={() => router.push('/(tabs)/inspections')} />
         </>
       ) : data ? (
