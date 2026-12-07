@@ -1,0 +1,13 @@
+begin;
+alter table public.bag_payments add column if not exists updated_at timestamptz not null default now();
+alter table public.bag_pickups add column if not exists updated_at timestamptz not null default now();
+drop policy if exists "Bag sales update payments" on public.bag_payments;
+create policy "Bag sales update payments" on public.bag_payments for update to authenticated using (private.staff_has_permission('purchase.update')) with check (private.staff_has_permission('purchase.update'));
+drop policy if exists "Bag sales update pickups" on public.bag_pickups;
+create policy "Bag sales update pickups" on public.bag_pickups for update to authenticated using (private.staff_has_permission('purchase.update')) with check (private.staff_has_permission('purchase.update'));
+grant update on public.bag_payments, public.bag_pickups to authenticated;
+drop trigger if exists bag_payments_audit_update on public.bag_payments;
+create trigger bag_payments_audit_update before update on public.bag_payments for each row execute function private.audit_bag_operation_update();
+drop trigger if exists bag_pickups_audit_update on public.bag_pickups;
+create trigger bag_pickups_audit_update before update on public.bag_pickups for each row execute function private.audit_bag_operation_update();
+commit;

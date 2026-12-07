@@ -46,7 +46,8 @@ button {
 
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+textarea:focus-visible {
   outline: 3px solid #91b9e2;
   outline-offset: 2px;
 }
@@ -551,7 +552,10 @@ main {
 }
 
 textarea {
+  display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 86px;
   padding: 10px 11px;
   border: 1px solid #c7d4e2;
@@ -559,7 +563,9 @@ textarea {
   color: var(--ink);
   background: #fff;
   font: inherit;
+  line-height: 1.55;
   resize: vertical;
+  overflow-wrap: anywhere;
 }
 
 .bar {
@@ -1062,8 +1068,9 @@ td:first-child b {
 
 .box {
   width: min(100%, 800px);
-  max-height: min(92vh, 900px);
+  max-height: min(92vh, 92dvh, 900px);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: clamp(18px, 3vw, 26px);
   border: 1px solid var(--line);
   border-radius: 14px;

@@ -244,7 +244,11 @@ export default function TerrainApp({
       .is('archived_at', null)
       .order('nom', { ascending: true })
       .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1)
-    if (search.trim()) query = query.ilike('nom', `%${search.trim()}%`)
+    if (search.trim()) {
+      const term = search.trim().replace(/[(),]/g, ' ')
+      const exactId = /^\d+$/.test(term) ? `,id.eq.${term}` : ''
+      query = query.or(`nom.ilike.%${term}%,num_aut.ilike.%${term}%,authorization_reference.ilike.%${term}%${exactId}`)
+    }
     if (commune.trim()) query = query.ilike('communes', `%${commune.trim()}%`)
     if (sector.trim()) query = query.ilike('type', `%${sector.trim()}%`)
     query.then(({ data, error, count }) => {
@@ -436,7 +440,12 @@ export default function TerrainApp({
   }
 
   const navItems = inspectionOnlyAgent
-    ? [{ id: 'field', label: 'Inspections', icon: ClipboardCheck }]
+    ? [
+      { id: 'home', label: 'Tableau de bord', icon: Home },
+      { id: 'pmes', label: 'Liste des PME', icon: Building2 },
+      { id: 'field', label: 'Inspections et rapports', icon: ClipboardCheck },
+      { id: 'profile', label: 'Paramètres', icon: UserRound },
+    ]
     : [
       { id: 'home', label: 'Accueil', icon: Home },
       { id: 'pmes', label: 'PME', icon: Building2 },
@@ -514,7 +523,7 @@ export default function TerrainApp({
           </div>
           {pmeError && <p className="terrain-error" role="alert">Impossible de charger les PME : {pmeError}</p>}
           {pmeBusy ? <LoadingLine label="Chargement des PME…" /> : pmeRows.length ? <div className="terrain-pme-list">
-            {pmeRows.map(pme => <PmeRow key={pme.id} pme={pme} onOpen={() => openPme(pme.id)} onReport={role === 'agent' ? undefined : () => setReportTarget({ pmeId: pme.id, name: pme.nom, authorization_status: pme.authorization_status })} canDraftInspection={canDraftInspection && role !== 'agent'} />)}
+          {pmeRows.map(pme => <PmeRow key={pme.id} pme={pme} onOpen={() => openPme(pme.id)} onReport={role === 'agent' ? undefined : () => setReportTarget({ pmeId: pme.id, name: pme.nom, authorization_status: pme.authorization_status })} canDraftInspection={canDraftInspection && role !== 'agent'} />)}
           </div> : <div className="terrain-empty"><Search size={24} /><strong>Aucune PME trouvée</strong><span>Essayez un autre nom ou ajustez les filtres.</span></div>}
           <div className="terrain-pagination">
             <button type="button" className="terrain-icon-button" aria-label="Page précédente" disabled={page === 0 || pmeBusy} onClick={() => setPage(current => Math.max(0, current - 1))}><ChevronLeft size={20} /></button>
@@ -578,7 +587,7 @@ export default function TerrainApp({
                 <p><MapPin size={16} />{appointment.location}</p>
                 {appointment.instructions && <p className="terrain-appointment-instructions">{appointment.instructions}</p>}
                 <div className="terrain-appointment-footer"><StatusTag label={appointment.status === 'PLANIFIEE' ? 'Planifiée' : appointment.status === 'REPORTEE' ? 'Reportée' : appointment.status} tone={appointment.status === 'PLANIFIEE' ? 'blue' : 'orange'} />
-                  {canCreateInspection && appointment.pme?.authorization_status === 'EN_ATTENTE_INSPECTION' && <button type="button" className="terrain-button terrain-button-small" onClick={() => setReportTarget({ pmeId: appointment.pme_id, name: appointment.pme?.nom || `PME ${appointment.pme_id}`, authorization_status: appointment.pme.authorization_status, appointment })}>Rédiger le compte rendu <ArrowRight size={16} /></button>}
+                  {canCreateInspection && <button type="button" className="terrain-button terrain-button-small" onClick={() => setReportTarget({ pmeId: appointment.pme_id, name: appointment.pme?.nom || `PME ${appointment.pme_id}`, authorization_status: appointment.pme.authorization_status, appointment })}>Rédiger le compte rendu <ArrowRight size={16} /></button>}
                 </div>
               </article>)}
             </div> : <div className="terrain-empty"><CalendarClock size={24} /><strong>Aucune intervention qui vous est attribuée</strong><span>Les rendez-vous apparaîtront ici lorsqu’ils seront associés à votre compte.</span></div>}
@@ -634,7 +643,7 @@ export default function TerrainApp({
       canDraftInspection={canDraftInspection}
       canManageAttachments={canManageInspectionAttachments}
       canDraftAttachments={canDraftInspectionAttachments}
-      officialAllowed={!reportTarget.observationOnly && canCreateInspection && reportTarget.authorization_status === 'EN_ATTENTE_INSPECTION'}
+      officialAllowed={!reportTarget.observationOnly && canCreateInspection}
       draftOperation={draftToEdit}
       onClose={() => { setReportTarget(null); setDraftToEdit(null) }}
       onSaveInspection={onSaveInspection}
@@ -646,7 +655,7 @@ export default function TerrainApp({
 }
 
 function PmeRow({ pme, onOpen, onReport, canDraftInspection }) {
-  const canReport = canDraftInspection && Boolean(onReport) && pme.authorization_status === 'EN_ATTENTE_INSPECTION'
+  const canReport = canDraftInspection && Boolean(onReport)
   return <article className="terrain-pme-row">
     <button type="button" className="terrain-pme-open" onClick={onOpen}>
       <span className="terrain-pme-mark"><Building2 size={20} /></span>
@@ -700,7 +709,7 @@ function PmeDetail({
           </article>)}</div> : <p className="terrain-muted-copy">Aucun événement d’historique disponible.</p>}
         </section>
         <button type="button" className="terrain-button terrain-button-outline terrain-button-full" onClick={onObserve}><ClipboardCheck size={18} />Ajouter une observation terrain</button>
-        {canDraftInspection && onReport && pme.authorization_status === 'EN_ATTENTE_INSPECTION' && <button type="button" className="terrain-button terrain-button-full" onClick={onReport}><ClipboardCheck size={18} />Créer un compte rendu de visite</button>}
+        {canDraftInspection && onReport && <button type="button" className="terrain-button terrain-button-full" onClick={onReport}><ClipboardCheck size={18} />Créer un compte rendu de visite</button>}
       </>}
     </section>
   </div>
@@ -713,6 +722,9 @@ function VisitReportForm({
   const canDraftReport = !target.observationOnly && (canDraftInspection || draftOperation?.type === 'visit_report_draft')
   const [result, setResult] = useState(draftOperation?.data?.result || 'CONFORME')
   const [observations, setObservations] = useState(draftOperation?.data?.observations || '')
+  const [nonConformities, setNonConformities] = useState(draftOperation?.data?.nonConformities || '')
+  const [recommendations, setRecommendations] = useState(draftOperation?.data?.recommendations || '')
+  const [followUp, setFollowUp] = useState(draftOperation?.data?.followUp || '')
   const [visitedAt, setVisitedAt] = useState(() => {
     const value = draftOperation?.data?.visitedAt
     if (!value) return localInputDateTime()
@@ -723,6 +735,7 @@ function VisitReportForm({
   })
   const [gps, setGps] = useState(draftOperation?.data?.gps || null)
   const [includeGps, setIncludeGps] = useState(Boolean(draftOperation?.data?.gps))
+  const [gpsStatus, setGpsStatus] = useState(draftOperation?.data?.visitLocationStatus || (draftOperation?.data?.gps ? 'captured' : 'unavailable'))
   const [gpsBusy, setGpsBusy] = useState(false)
   const [files, setFiles] = useState(draftOperation?.files || [])
   const [busy, setBusy] = useState(false)
@@ -731,6 +744,7 @@ function VisitReportForm({
 
   const captureGps = () => {
     if (!navigator.geolocation) {
+      setGpsStatus('unavailable')
       setFormError('La géolocalisation n’est pas disponible sur cet appareil.')
       return
     }
@@ -738,24 +752,45 @@ function VisitReportForm({
     setFormError('')
     navigator.geolocation.getCurrentPosition(position => {
       setGps({ latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: Math.round(position.coords.accuracy) })
+      setGpsStatus('captured')
       setIncludeGps(false)
       setGpsBusy(false)
     }, error => {
+      setGpsStatus(error.code === error.PERMISSION_DENIED ? 'denied' : 'unavailable')
       setFormError(error.code === error.PERMISSION_DENIED ? 'Autorisation de localisation refusée.' : 'Position GPS indisponible. Réessayez lorsque le signal est meilleur.')
       setGpsBusy(false)
     }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 })
   }
 
-  const appendFiles = event => {
+  const appendFiles = async (event, captureSource = 'gallery') => {
     const selected = Array.from(event.target.files || [])
+    const input = event.target
+    input.value = ''
     if (files.length + selected.length > 8) {
       setFormError('Huit fichiers au maximum peuvent être joints à une observation.')
-      event.target.value = ''
       return
     }
-    setFiles(current => [...current, ...selected])
+    const capturedAt = captureSource === 'camera' ? new Date().toISOString() : null
+    let position = null
+    let photoLocationStatus = 'unavailable'
+    if (captureSource === 'camera' && navigator.geolocation) {
+      try {
+        position = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }))
+        photoLocationStatus = 'captured'
+      } catch (error) {
+        photoLocationStatus = error?.code === 1 ? 'denied' : 'unavailable'
+      }
+    } else if (captureSource === 'camera' && gps && includeGps) {
+      position = { coords: gps }
+      photoLocationStatus = 'captured'
+    }
+    setFiles(current => [...current, ...selected.map(file => Object.assign(file, {
+      captureSource, capturedAt,
+      locationStatus: captureSource === 'camera' ? photoLocationStatus : 'unavailable',
+      latitude: position?.coords?.latitude ?? null,
+      longitude: position?.coords?.longitude ?? null,
+    }))])
     setFormError('')
-    event.target.value = ''
   }
 
   const saveDraft = async () => {
@@ -772,10 +807,14 @@ function VisitReportForm({
         files,
         data: {
           observations,
+          nonConformities,
+          recommendations,
+          followUp,
           visitedAt: visitedAt ? new Date(visitedAt).toISOString() : new Date().toISOString(),
           inspectionDate: visitedAt ? visitedAt.slice(0, 10) : null,
           result: canDraftReport ? result : 'OBSERVATION',
           gps: gps && includeGps ? gps : null,
+          visitLocationStatus: gps && includeGps ? 'captured' : gpsStatus,
           inspectorName,
           pmeName: target.name,
           appointmentId: target.appointment?.id || target.appointmentId || null,
@@ -827,6 +866,13 @@ function VisitReportForm({
       appointmentId: target.appointment?.id || target.appointmentId || null,
       result,
       observations: details.join('\n\n'),
+      nonConformities,
+      recommendations,
+      followUp,
+      visitedAt: visitedAt ? new Date(visitedAt).toISOString() : null,
+      visitLatitude: gps && includeGps ? gps.latitude : null,
+      visitLongitude: gps && includeGps ? gps.longitude : null,
+      visitLocationStatus: gps && includeGps ? 'captured' : gpsStatus,
       date: visitedAt ? visitedAt.slice(0, 10) : undefined,
       inspectorName,
     })
@@ -858,6 +904,9 @@ function VisitReportForm({
         </select></label>}
         <label><span>Date et heure de la visite</span><input type="datetime-local" value={visitedAt} onChange={event => setVisitedAt(event.target.value)} required /><small>{officialAllowed && online && !draftOperation ? 'L’heure est ajoutée aux observations; le serveur conserve son horodatage d’enregistrement.' : 'Cette date reste dans le brouillon local et ne modifie aucun statut officiel.'}</small></label>
         <label><span>Observations <b aria-hidden="true">*</b></span><textarea rows="5" value={observations} onChange={event => setObservations(event.target.value)} placeholder="Décrivez les constats et les échanges…" required /></label>
+        <label><span>Non-conformités constatées</span><textarea rows="3" value={nonConformities} onChange={event => setNonConformities(event.target.value)} /></label>
+        <label><span>Recommandations</span><textarea rows="3" value={recommendations} onChange={event => setRecommendations(event.target.value)} /></label>
+        <label><span>Suites à donner</span><textarea rows="3" value={followUp} onChange={event => setFollowUp(event.target.value)} /></label>
         <div className="terrain-gps-box">
           <div><MapPin size={18} /><span><strong>Localisation GPS</strong><small>{gps ? `${gps.latitude.toFixed(5)}, ${gps.longitude.toFixed(5)} · ±${gps.accuracy} m` : 'Aucune position collectée'}</small></span></div>
           <button type="button" className="terrain-button terrain-button-outline" disabled={gpsBusy} onClick={captureGps}>{gpsBusy ? 'Localisation…' : <><LocateFixed size={17} />Utiliser ma position</>}</button>
@@ -865,8 +914,8 @@ function VisitReportForm({
         </div>
         {canDraftAttachments ? <div className="terrain-photo-box">
           <strong>Photographies et pièces justificatives</strong><p>{online && officialAllowed && !draftOperation ? 'JPEG, PNG ou PDF, 10 Mo maximum chacun.' : 'Les fichiers sont conservés dans le stockage IndexedDB de ce navigateur, 10 Mo maximum chacun.'}</p>
-          <div className="terrain-file-actions"><label className="terrain-button terrain-button-outline"><Camera size={17} />Prendre une photo<input type="file" accept="image/*" capture="environment" multiple onChange={appendFiles} /></label><label className="terrain-button terrain-button-outline"><FileText size={17} />Ajouter une pièce<input type="file" accept="image/jpeg,image/png,application/pdf" multiple onChange={appendFiles} /></label></div>
-          {files.length > 0 && <ul className="terrain-selected-files">{files.map((file, index) => <li key={`${file.name}-${index}`}>{file.name}<button type="button" aria-label={`Retirer ${file.name}`} onClick={() => setFiles(current => current.filter((_, fileIndex) => fileIndex !== index))}><X size={16} /></button></li>)}</ul>}
+          <div className="terrain-file-actions"><label className="terrain-button terrain-button-outline"><Camera size={17} />Ouvrir l'appareil photo<input type="file" accept="image/*" capture="environment" onChange={event => void appendFiles(event, 'camera')} /></label><label className="terrain-button terrain-button-outline"><FileText size={17} />Importer depuis la galerie<input type="file" accept="image/jpeg,image/png" multiple onChange={event => void appendFiles(event, 'gallery')} /></label></div>
+          {files.length > 0 && <ul className="terrain-selected-files">{files.map((file, index) => <li key={`${file.name}-${index}`}>{file.name} - {file.captureSource === 'camera' ? `photo prise en direct · capture ${file.capturedAt ? new Date(file.capturedAt).toLocaleString('fr-FR') : 'heure non renseignée'} · GPS ${file.latitude != null && file.longitude != null ? `${file.latitude.toFixed(6)}, ${file.longitude.toFixed(6)}` : file.locationStatus === 'denied' ? 'refusé' : 'indisponible'}` : 'photo importée depuis la galerie'}<button type="button" aria-label={`Retirer ${file.name}`} onClick={() => setFiles(current => current.filter((_, fileIndex) => fileIndex !== index))}><X size={16} /></button></li>)}</ul>}
         </div> : <p className="terrain-muted-copy">La gestion des pièces jointes d’inspection n’est pas accordée à ce compte.</p>}
         {formError && <p className="terrain-error" role="alert">{formError}</p>}
         <div className="terrain-report-footer">

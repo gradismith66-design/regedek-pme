@@ -18,6 +18,7 @@ import {
 } from './offlineStore.js'
 import { syncPendingOfflineOperations } from './offlineSync.js'
 const TerrainApp = lazy(() => import('./Terrain.jsx'))
+const BagSales = lazy(() => import('./BagSales.jsx'))
 
 const Tag = ({ s }) => <span className={`tag ${s.cls}`}>{s.label}</span>
 const fmt = (d) => d ? d.split('-').reverse().join('/') : '—'
@@ -230,9 +231,9 @@ const toPme = (p) => ({
   verificationToken: p.authorization_verification_token, archivedAt: p.archived_at,
 })
 const toDocument = d => ({ id: d.id, pmeId: d.pme_id, name: d.document_name, required: d.is_required, status: d.status, path: d.storage_path, filename: d.original_filename, mime: d.mime_type, size: d.file_size, observations: d.observations, rejectionReason: d.rejection_reason, createdAt: d.created_at, updatedAt: d.updated_at })
-const toInspection = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, result: x.result, observations: x.observations, date: x.inspection_date, inspectorId: x.inspector_id, inspectorName: x.inspector_name, createdAt: x.created_at })
+const toInspection = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, result: x.result, observations: x.observations, date: x.inspection_date, visitedAt: x.visited_at, visitLatitude: x.visit_latitude, visitLongitude: x.visit_longitude, visitLocationStatus: x.visit_location_status, nonConformities: x.non_conformities, recommendations: x.recommendations, followUp: x.follow_up, inspectorId: x.inspector_id, inspectorName: x.inspector_name, createdAt: x.created_at })
 const toAppointment = x => ({ id: x.id, pmeId: x.pme_id, scheduledAt: x.scheduled_at, location: x.location, inspectorId: x.inspector_id, inspectorName: x.inspector_name, instructions: x.instructions, status: x.status, statusReason: x.status_reason || '', statusObservations: x.status_observations || '', createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
-const toInspectionAttachment = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, reportId: x.report_id, path: x.storage_path, fileName: x.file_name, mimeType: x.mime_type, fileSize: x.file_size, uploadedBy: x.uploaded_by, uploadedAt: x.uploaded_at, isActive: x.is_active })
+const toInspectionAttachment = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, reportId: x.report_id, path: x.storage_path, fileName: x.file_name, mimeType: x.mime_type, fileSize: x.file_size, uploadedBy: x.uploaded_by, uploadedAt: x.uploaded_at, isActive: x.is_active, captureSource: x.capture_source, capturedAt: x.captured_at, latitude: x.latitude, longitude: x.longitude, locationStatus: x.location_status })
 const toPhysicalInspectionDocument = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, name: x.document_name, expected: x.is_expected, status: x.status, observations: x.observations, checkedAt: x.checked_at, checkedBy: x.checked_by, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
 const toHistory = h => ({ ...h, actor: h.actor_id })
 const toAchat = (a) => ({
@@ -440,6 +441,8 @@ export default function App() {
   })
   const [pricingDraft, setPricingDraft] = useState({ taux_cdf_par_usd: DEFAULT_CDF_PER_USD })
   const [purchasePricingAvailable, setPurchasePricingAvailable] = useState(false)
+  const [purchaseBusy, setPurchaseBusy] = useState(false)
+  const purchaseSubmissionLock = useRef(false)
   const [notice, setNotice] = useState('')
   const [tab, setTab] = useState('dash')
   const [summaryQuery, setSummaryQuery] = useState('')
@@ -465,6 +468,7 @@ export default function App() {
   const [fStatMin, setFStatMin] = useState('')
   const [fDossierStatus, setFDossierStatus] = useState('')
   const [fAuthorizationStatus, setFAuthorizationStatus] = useState('')
+  const [fInspectorArchiveState, setFInspectorArchiveState] = useState('all')
   const [fYear, setFYear] = useState('')
   const [fTransaction, setFTransaction] = useState('')
   const [fRenewal, setFRenewal] = useState('')
@@ -682,7 +686,7 @@ export default function App() {
         const { error: dueInspectionsError } = await supabase.rpc('activate_due_assigned_inspections')
         if (dueInspectionsError) throw dueInspectionsError
         const [
-          assignedPmesResult,
+          inspectorPmeRows,
           statsResult,
           inspectionRows,
           appointmentRows,
@@ -692,7 +696,7 @@ export default function App() {
           attachmentRows,
           attachmentHistoryRows,
         ] = await Promise.all([
-          supabase.rpc('inspector_assigned_pmes'),
+          fetchAll('pmes', 'id'),
           supabase.rpc('inspector_dashboard_stats'),
           fetchAll('pme_inspection_reports', 'inspection_date', false),
           fetchAll('pme_inspection_appointments', 'scheduled_at', false),
@@ -702,15 +706,10 @@ export default function App() {
           fetchAll('pme_inspection_attachments', 'uploaded_at', false),
           fetchAll('pme_inspection_attachment_history', 'created_at', false),
         ])
-        if (assignedPmesResult.error) throw assignedPmesResult.error
         if (statsResult.error) throw statsResult.error
         if (cancelled) return
-        const assignedPmes = (assignedPmesResult.data || []).map(pme => ({
-          ...toPme(pme),
-          numero: String(pme.numero ?? pme.id),
-          archivedAt: null,
-        }))
-        setRole(nextRole); setPermissions(currentPermissions); setPmes(assignedPmes); setArchivedPmes([])
+        const registryPmes = inspectorPmeRows.map(toPme)
+        setRole(nextRole); setPermissions(currentPermissions); setPmes(registryPmes); setArchivedPmes([])
         setAchats([]); setMoratoria([]); setDocuments([])
         setInspections(inspectionRows.map(toInspection))
         setInspectionAppointments(appointmentRows.map(toAppointment))
@@ -1267,7 +1266,8 @@ export default function App() {
   }
 
   const filtered = rows.filter(r =>
-    (!q || [r.numero, String(r.numero).padStart(3, '0'), r.nom, r.contact, r.numAut, r.adresse, r.tel].join(' ').toLowerCase().includes(q.trim().toLowerCase())) &&
+    (!q || [r.id, r.numero, String(r.numero).padStart(3, '0'), r.nom, r.contact, r.numAut, r.authorizationReference, r.adresse, r.tel].join(' ').toLowerCase().includes(q.trim().toLowerCase())) &&
+    (role !== 'inspecteur' || fInspectorArchiveState === 'all' || (fInspectorArchiveState === 'archived' ? Boolean(r.archivedAt) : !r.archivedAt)) &&
     (!fType || r.type === fType) &&
     (!fCommune || r.communes.includes(fCommune)) &&
     (!fRegisteredFrom || String(r.createdAt || '').slice(0, 10) >= fRegisteredFrom) &&
@@ -1288,9 +1288,9 @@ export default function App() {
     const result = p.id
       ? await supabase.from('pmes').update(pmePayload(p)).eq('id', p.id).select().single()
       : await supabase.from('pmes').insert(pmePayload(p)).select().single()
-    if (result.error) { reportError(result.error); return }
+    if (result.error) { reportError(result.error); return false }
     const saved = toPme(result.data)
-    setPmes(current => p.id ? current.map(x => x.id === p.id ? saved : x) : [...current, saved]); setEdit(null); setNotice('')
+    setPmes(current => p.id ? current.map(x => x.id === p.id ? saved : x) : [...current, saved]); setEdit(null); setNotice(p.id ? 'PME modifiée et enregistrée.' : 'PME enregistrée.'); return true
   }
   const saveDossier = async (id, patch) => {
     const { data, error } = await supabase.from('pmes').update({
@@ -1387,17 +1387,61 @@ export default function App() {
   const syncOfflineOperations = userId => syncPendingOfflineOperations({ supabase, userId })
   const saveInspection = async (pmeId, report) => {
     if (!permissionsVerified || !canAccessInspections || !canCreateInspection) return false
-    const { data, error } = await supabase.from('pme_inspection_reports').insert({
-      pme_id: pmeId,
-      appointment_id: report.appointmentId || null,
-      result: report.result,
-      observations: report.observations,
-      inspection_date: report.date || undefined,
-      inspector_name: report.inspectorName.trim(),
-    }).select().single()
+    let data
+    let error
+    if (role === 'inspecteur' && !report.appointmentId) {
+      const result = await supabase.rpc('save_inspector_visit_report', {
+        p_operation_id: crypto.randomUUID(),
+        p_pme_id: pmeId,
+        p_result: report.result,
+        p_observations: report.observations,
+        p_inspection_date: report.date || undefined,
+        p_inspector_name: report.inspectorName.trim(),
+        p_visited_at: report.visitedAt || null,
+        p_recommendations: report.recommendations || '',
+        p_follow_up: report.followUp || '',
+        p_non_conformities: report.nonConformities || '',
+        p_visit_latitude: report.visitLatitude ?? null,
+        p_visit_longitude: report.visitLongitude ?? null,
+        p_visit_location_status: report.visitLocationStatus || 'unavailable',
+      })
+      data = Array.isArray(result.data) ? result.data[0] : result.data
+      error = result.error
+    } else {
+      const result = await supabase.from('pme_inspection_reports').insert({
+        pme_id: pmeId,
+        appointment_id: report.appointmentId || null,
+        result: report.result,
+        observations: report.observations,
+        inspection_date: report.date || undefined,
+        visited_at: report.visitedAt || null,
+        non_conformities: report.nonConformities || '',
+        recommendations: report.recommendations || '',
+        follow_up: report.followUp || '',
+        visit_latitude: report.visitLatitude ?? null,
+        visit_longitude: report.visitLongitude ?? null,
+        visit_location_status: report.visitLocationStatus || 'unavailable',
+        inspector_name: report.inspectorName.trim(),
+      }).select().single()
+      data = result.data
+      error = result.error
+    }
     if (error) { reportError(error); return false }
+    if (!data) { reportError(new Error('Le serveur n’a retourné aucun compte rendu.')); return false }
     setInspections(current => [toInspection(data), ...current])
-    if (report.appointmentId) {
+    if (data.appointment_id && !report.appointmentId) {
+      try {
+        const [appointmentRows, history] = await Promise.all([
+          fetchAll('pme_inspection_appointments', 'scheduled_at', false),
+          fetchAll('pme_inspection_appointment_history', 'created_at', false),
+        ])
+        setInspectionAppointments(appointmentRows.map(toAppointment))
+        setInspectionAppointmentHistory(history)
+      } catch (historyError) {
+        setNotice(`Compte rendu enregistré; actualisation du rendez-vous impossible : ${historyError.message}`)
+        return data
+      }
+    } else if (report.appointmentId) {
       setInspectionAppointments(current => current.map(item => item.id === report.appointmentId
         ? { ...item, status: 'EFFECTUEE', statusReason: 'Compte rendu d’inspection enregistré.' }
         : item))
@@ -1537,6 +1581,11 @@ export default function App() {
         mime_type: mimeType,
         file_size: file.size,
         uploaded_by: session.user.id,
+        capture_source: file.captureSource || 'gallery',
+        captured_at: file.capturedAt || null,
+        latitude: file.latitude ?? null,
+        longitude: file.longitude ?? null,
+        location_status: file.locationStatus || 'unavailable',
       }).select().single()
       if (error) {
         const { error: cleanupError } = await supabase.storage.from('pme-inspection-files').remove([path])
@@ -1640,10 +1689,14 @@ export default function App() {
     setNotice('PME supprimée.')
   }
   const saveAchat = async (a) => {
+    if (purchaseSubmissionLock.current) return false
+    purchaseSubmissionLock.current = true
+    setPurchaseBusy(true)
+    try {
     const isTrashBag = isTrashBagPurchase(a)
     if (isTrashBag && !purchasePricingAvailable) {
       reportError(new Error('Applique d’abord la migration de tarification des achats sur le projet Supabase GTWM.'))
-      return
+      return false
     }
     const hasPrice = isTrashBag || (a.prixUnitaire !== '' && a.prixUnitaire != null)
     const payload = {
@@ -1656,9 +1709,15 @@ export default function App() {
     const { data, error } = a.id
       ? await supabase.from('achats').update(payload).eq('id', a.id).select().single()
       : await supabase.from('achats').insert(payload).select().single()
-    if (error) { reportError(error); return }
+    if (error) { reportError(error); return false }
     setAchats(current => a.id ? current.map(item => item.id === a.id ? toAchat(data) : item) : [...current, toAchat(data)])
-    setAchatFor(null); setNotice('')
+    setAchatFor(null); setNotice(a.id ? 'Achat modifié et enregistré.' : 'Achat enregistré.'); return true
+    } catch (error) {
+      reportError(error); return false
+    } finally {
+      purchaseSubmissionLock.current = false
+      setPurchaseBusy(false)
+    }
   }
   const delAchat = async (id) => {
     if (!canDeletePurchase || !confirm('Supprimer cet achat ?')) return
@@ -2110,7 +2169,7 @@ export default function App() {
       <nav aria-label="Navigation principale">
         {(inspectionOnlyRole
           ? [['inspections', 'Inspections PME']]
-          : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
+          : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(hasPermission('purchase.read') || canCreatePurchase ? [['bag-sales', 'Récupération des sacs']] : []), ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
           <button key={k} className={activeTab === k ? 'on' : ''} onClick={() => { setTab(k); if (k === 'activity') setUnreadActivityCount(0); if (k !== 'pme') { setFStatAut(''); setFStatMin('') } }}>
             {l}{k === 'activity' && unreadActivityCount > 0 && <span className="activity-count">{unreadActivityCount}</span>}
           </button>)}
@@ -2205,6 +2264,11 @@ export default function App() {
       {activeTab === 'pme' && <>
         <div className="bar filters">
           <input placeholder="Recherche par N° PME, entreprise, autorisation ou téléphone" value={q} onChange={e => setQ(e.target.value)} />
+          {role === 'inspecteur' && <select aria-label="Filtrer les PME archivées" value={fInspectorArchiveState} onChange={e => setFInspectorArchiveState(e.target.value)}>
+            <option value="all">Toutes les PME, actives et archivées</option>
+            <option value="active">Non archivées</option>
+            <option value="archived">Archivées</option>
+          </select>}
           <select value={fType} onChange={e => setFType(e.target.value)}>
             <option value="">Catégorie</option>
             {[...new Set(rows.map(r => r.type).filter(Boolean))].sort().map(v => <option key={v} value={v}>{v}</option>)}
@@ -2351,6 +2415,8 @@ export default function App() {
         </tbody></table></div>
       </>}
 
+      {activeTab === 'bag-sales' && <Suspense fallback={<p role="status">Chargement du suivi des sacs…</p>}><BagSales session={session} canRead={hasPermission('purchase.read')} canCreate={canCreatePurchase} canUpdate={canUpdatePurchase} /></Suspense>}
+
       {activeTab === 'users' && canManageStaff && <StaffManager
         users={staffUsers}
         readerAssignments={readerAssignments}
@@ -2393,8 +2459,8 @@ export default function App() {
       </div>}
     </main>
 
-    {edit && <PmeForm p={edit} onSave={savePme} onClose={() => setEdit(null)} />}
-    {achatFor && <AchatForm a={achatFor} pmes={pmes} bagPriceCdf={DEFAULT_BAG_PRICE_CDF} cdfPerUsd={cfg.taux_cdf_par_usd} pricingAvailable={purchasePricingAvailable} onSave={saveAchat} onClose={() => setAchatFor(null)} />}
+    {edit && <PmeForm p={edit} busy={false} onSave={savePme} onClose={() => setEdit(null)} />}
+    {achatFor && <AchatForm a={achatFor} pmes={pmes} bagPriceCdf={DEFAULT_BAG_PRICE_CDF} cdfPerUsd={cfg.taux_cdf_par_usd} pricingAvailable={purchasePricingAvailable} busy={purchaseBusy} onSave={saveAchat} onClose={() => setAchatFor(null)} />}
     {moratoriumFormOpen && <MoratoriumForm pmes={pmes} today={moratoriumToday} busy={moratoriumBusy} onSave={saveMoratorium} onClose={() => setMoratoriumFormOpen(false)} />}
     {moratoriumHistoryPme && <MoratoriumHistory
       pme={moratoriumHistoryPme}
@@ -2455,10 +2521,14 @@ export default function App() {
         <h2 className="subhead">Historique des décisions d'autorisation</h2>
         {authorizationEvents.length ? <ul className="history-list">{authorizationEvents.map(h => <li key={h.id}><strong>{AUTH_LABELS[h.old_status] || '—'} → {AUTH_LABELS[h.new_status] || h.new_status}</strong> · {new Date(h.created_at).toLocaleString('fr-FR')} · utilisateur {h.actor_id || 'système'} · {h.reason || '—'} · référence {h.authorization_reference || '—'}</li>)}</ul> : <p>Aucune décision enregistrée.</p>}
         <h2 className="subhead">Rapports d'inspection</h2>
-        {r.authorizationStatus === 'EN_ATTENTE_INSPECTION' && canCreateInspection && <InspectionForm onSave={report => saveInspection(r.id, report)} />}
+        {canCreateInspection && (role === 'inspecteur' || r.authorizationStatus === 'EN_ATTENTE_INSPECTION') && <InspectionForm onSave={report => saveInspection(r.id, report)} />}
         {pmeInspections.length ? <ul className="history-list">{pmeInspections.map(report => <li key={report.id}>
           <strong>{({ CONFORME: 'Conforme', CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Inspection à reprogrammer' })[report.result]}</strong>
-          {' · '}{fmt(report.date)} · inspecteur {report.inspectorName || report.inspectorId || '—'} · {report.observations}
+          {' · '}{fmt(report.date)} · visite {report.visitedAt ? new Date(report.visitedAt).toLocaleString('fr-FR') : 'heure non renseignée'} · inspecteur {report.inspectorName || report.inspectorId || '—'} · {report.observations}
+          <br />Position de visite : {report.visitLatitude != null && report.visitLongitude != null ? `${report.visitLatitude.toFixed(6)}, ${report.visitLongitude.toFixed(6)}` : report.visitLocationStatus === 'denied' ? 'autorisation refusée' : 'non disponible'}
+          {report.nonConformities && <><br />Non-conformités : {report.nonConformities}</>}
+          {report.recommendations && <><br />Recommandations : {report.recommendations}</>}
+          {report.followUp && <><br />Suites à donner : {report.followUp}</>}
           <InspectionAttachmentManager
             pmeId={report.pmeId}
             reportId={report.id}
@@ -2678,7 +2748,7 @@ function Table({ rows, onOpen, onEdit, onArchive, onDelete, canEdit, canArchive,
   </tr></thead><tbody>
     {rows.map(r => <tr key={r.id} className={`cl${isAuthorizationExpired(r.authorizationStatus, r.authorizationExpiryDate) ? ' pme-expired-row' : ''}`} onClick={() => onOpen(r)}>
       <td data-label="N° PME"><b>{r.numero}</b></td>
-      <td data-label="Entreprise"><b>{r.nom}</b></td>
+      <td data-label="Entreprise"><b>{r.nom}</b>{r.archivedAt && <small className="pme-archive-badge">Archivée le {fmt(r.archivedAt)}</small>}</td>
       <td data-label="Catégorie">{r.type || '—'}</td>
       <td data-label="Statut du dossier"><Tag s={dossierTag(r.dossierStatus)} /></td>
       <td data-label="N° autorisation REGEDEK">{r.authorizationReference || r.numAut || '—'}</td>
@@ -2775,15 +2845,29 @@ function InspectionForm({ onSave, appointmentId = null }) {
   const [result, setResult] = useState('CONFORME')
   const [observations, setObservations] = useState('')
   const [inspectorName, setInspectorName] = useState('')
-  const [date, setDate] = useState(todayKinshasa())
+  const [visitedAt, setVisitedAt] = useState(() => localDateTimeInput())
+  const [gps, setGps] = useState(null)
+  const [gpsStatus, setGpsStatus] = useState('unavailable')
+  const [nonConformities, setNonConformities] = useState('')
+  const [recommendations, setRecommendations] = useState('')
+  const [followUp, setFollowUp] = useState('')
   const [busy, setBusy] = useState(false)
+  const captureGps = () => {
+    if (!navigator.geolocation) { setGps(null); setGpsStatus('unavailable'); return }
+    navigator.geolocation.getCurrentPosition(position => {
+      setGps({ latitude: position.coords.latitude, longitude: position.coords.longitude })
+      setGpsStatus('captured')
+    }, error => {
+      setGps(null); setGpsStatus(error.code === error.PERMISSION_DENIED ? 'denied' : 'unavailable')
+    }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 })
+  }
   const submit = async e => {
     e.preventDefault()
     if (!observations.trim() || !inspectorName.trim()) return
     setBusy(true)
     try {
-      const ok = await onSave({ appointmentId, result, observations: observations.trim(), date, inspectorName: inspectorName.trim() })
-      if (ok) { setObservations(''); setInspectorName('') }
+      const ok = await onSave({ appointmentId, result, observations: observations.trim(), date: visitedAt.slice(0, 10), visitedAt: visitedAt ? new Date(visitedAt).toISOString() : null, visitLatitude: gps?.latitude ?? null, visitLongitude: gps?.longitude ?? null, visitLocationStatus: gpsStatus, nonConformities, recommendations, followUp, inspectorName: inspectorName.trim() })
+      if (ok) { setObservations(''); setInspectorName(''); setNonConformities(''); setRecommendations(''); setFollowUp('') }
     } finally {
       setBusy(false)
     }
@@ -2792,9 +2876,13 @@ function InspectionForm({ onSave, appointmentId = null }) {
     <h3>Ajouter un résultat d'inspection · rapport historisé</h3>
     <div className="grid">
       <div><label>Résultat</label><select value={result} onChange={e => setResult(e.target.value)}><option value="CONFORME">Conforme</option><option value="CONFORME_AVEC_OBSERVATIONS">Conforme avec observations</option><option value="NON_CONFORME">Non conforme</option><option value="REINSPECTION_REQUISE">Inspection à reprogrammer</option></select></div>
-      <div><label>Date de l'inspection</label><input type="date" value={date} onChange={e => setDate(e.target.value)} required /></div>
+      <div><label>Date et heure de la visite</label><input type="datetime-local" value={visitedAt} onChange={e => setVisitedAt(e.target.value)} required /></div>
+      <div className="full inspection-gps-control"><label>Coordonnées GPS</label><span>{gps ? `${gps.latitude.toFixed(6)}, ${gps.longitude.toFixed(6)}` : gpsStatus === 'denied' ? 'Autorisation refusée' : 'Position indisponible'}</span><button type="button" className="btn sec" onClick={captureGps}>Utiliser ma position réelle</button></div>
       <div className="full"><label>Nom complet de l’inspecteur</label><input value={inspectorName} onChange={e => setInspectorName(e.target.value)} required /></div>
       <div className="full"><label>Constats et observations</label><textarea rows="3" value={observations} onChange={e => setObservations(e.target.value)} required /></div>
+      <div className="full"><label>Non-conformités constatées</label><textarea rows="2" value={nonConformities} onChange={e => setNonConformities(e.target.value)} /></div>
+      <div className="full"><label>Recommandations</label><textarea rows="2" value={recommendations} onChange={e => setRecommendations(e.target.value)} /></div>
+      <div className="full"><label>Suites à donner</label><textarea rows="2" value={followUp} onChange={e => setFollowUp(e.target.value)} /></div>
     </div>
     <button className="btn" disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer le rapport d’inspection'}</button>
   </form>
@@ -3025,6 +3113,43 @@ function InspectionAttachmentManager({ pmeId, appointmentId = null, reportId = n
   const [busy, setBusy] = useState(false)
   const [previewUrl, setPreviewUrl] = useState('')
   const [message, setMessage] = useState('')
+  const uploadSelectedFiles = async (event, captureSource) => {
+    const input = event.currentTarget
+    const selected = Array.from(input.files || [])
+    input.value = ''
+    if (!selected.length) return
+    if (selected.length > 8) { setMessage('Huit fichiers au maximum peuvent être joints à un rapport.'); return }
+    setBusy(true)
+    setMessage('')
+    try {
+      let position = null
+      let locationStatus = 'unavailable'
+      if (captureSource === 'camera') {
+        if (navigator.geolocation) {
+          try {
+            position = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }))
+            locationStatus = 'captured'
+          } catch (error) {
+            locationStatus = error?.code === 1 ? 'denied' : 'unavailable'
+          }
+        }
+      }
+      const capturedAt = captureSource === 'camera' ? new Date().toISOString() : null
+      const files = selected.map(file => Object.assign(file, {
+        captureSource,
+        capturedAt,
+        latitude: position?.coords?.latitude ?? null,
+        longitude: position?.coords?.longitude ?? null,
+        locationStatus: captureSource === 'camera' ? locationStatus : 'unavailable',
+      }))
+      const saved = await onUpload({ pmeId, appointmentId, reportId, files })
+      if (!saved) setMessage('Certains fichiers n’ont pas pu être ajoutés. Consulte le message d’erreur.')
+      else if (captureSource === 'camera' && locationStatus !== 'captured') setMessage(locationStatus === 'denied' ? 'Photo prise en direct; accès GPS refusé.' : 'Photo prise en direct; GPS indisponible.')
+      else setMessage(captureSource === 'camera' ? 'Photo prise en direct et jointe au rapport.' : 'Photos importées depuis la galerie et jointes au rapport.')
+    } finally {
+      setBusy(false)
+    }
+  }
   const upload = async event => {
     event.preventDefault()
     const form = event.currentTarget
@@ -3061,14 +3186,20 @@ function InspectionAttachmentManager({ pmeId, appointmentId = null, reportId = n
   }
   return <div className="inspection-attachments">
     {canManage && <form className="row" onSubmit={upload}>
-      <label className="upload-small">Ajouter des photos / documents
+      <label className="upload-small">Ouvrir l’appareil photo
+        <input type="file" accept="image/*" capture="environment" disabled={busy} onChange={event => void uploadSelectedFiles(event, 'camera')} />
+      </label>
+      <label className="upload-small">Importer depuis la galerie
+        <input type="file" multiple accept="image/jpeg,image/png" disabled={busy} onChange={event => void uploadSelectedFiles(event, 'gallery')} />
+      </label>
+      <label className="upload-small">Ajouter un document
         <input name="inspection-attachments" type="file" multiple accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" disabled={busy} />
       </label>
-      <button className="btn sec" disabled={busy}>{busy ? 'Envoi…' : 'Joindre'}</button>
+      <button className="btn sec" disabled={busy}>{busy ? 'Envoi…' : 'Joindre le document'}</button>
     </form>}
     {message && <small role="status">{message}</small>}
     {attachments.length ? <ul className="inspection-attachment-list">{attachments.map(attachment => <li key={attachment.id}>
-      <span>{attachment.fileName} · {(attachment.fileSize / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} Ko · ajouté le {new Date(attachment.uploadedAt).toLocaleString('fr-FR')} par {attachment.uploadedBy}</span>
+      <span>{attachment.fileName} · {(attachment.fileSize / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} Ko · ajouté le {new Date(attachment.uploadedAt).toLocaleString('fr-FR')} par {attachment.uploadedBy}{attachment.mimeType.startsWith('image/') ? ` · ${attachment.captureSource === 'camera' ? 'photo prise en direct' : 'photo importée depuis la galerie'}` : ''}{attachment.capturedAt ? ` · capture ${new Date(attachment.capturedAt).toLocaleString('fr-FR')}` : ''}{attachment.captureSource === 'camera' ? ` · GPS ${attachment.latitude != null && attachment.longitude != null ? `${attachment.latitude.toFixed(6)}, ${attachment.longitude.toFixed(6)}` : attachment.locationStatus === 'denied' ? 'refusé' : 'indisponible'}` : ''}</span>
       <div className="row">
         {attachment.mimeType.startsWith('image/') && <button className="btn sec" type="button" onClick={() => showPreview(attachment)}>{previewUrl ? 'Masquer l’aperçu' : 'Aperçu'}</button>}
         <button className="btn sec" type="button" onClick={() => onOpen(attachment)}>Consulter</button>
@@ -3694,8 +3825,17 @@ function PmeFormField({ name, label, type = 'text', full = false, value, onChang
 
 function PmeForm({ p, onSave, onClose }) {
   const [f, setF] = useState(p)
+  const [busy, setBusy] = useState(false)
+  const submitLock = useRef(false)
   const set = key => event => setF(current => ({ ...current, [key]: event.target.value }))
-  return <div className="modal"><div className="box">
+  const submit = async event => {
+    event.preventDefault()
+    if (busy || submitLock.current || !f.nom.trim()) return
+    submitLock.current = true
+    setBusy(true)
+    try { await onSave(f) } finally { submitLock.current = false; setBusy(false) }
+  }
+  return <div className="modal"><form className="box" onSubmit={submit}>
     <h2>{f.id ? 'Modifier la PME' : 'Nouvelle PME'}</h2>
     <div className="grid">
       <PmeFormField name="nom" label="Nom de la PME *" value={f.nom} onChange={set('nom')} />
@@ -3714,9 +3854,9 @@ function PmeForm({ p, onSave, onClose }) {
       <PmeFormField name="dateAgr" label="Date agrément ministère" type="date" value={f.dateAgr} onChange={set('dateAgr')} />
       <PmeFormField name="expAgr" label="Expiration agrément" type="date" value={f.expAgr} onChange={set('expAgr')} />
     </div>
-    <div className="row"><button className="btn sec" onClick={onClose}>Annuler</button>
-      <button className="btn" onClick={() => f.nom.trim() ? onSave(f) : alert('Le nom est obligatoire')}>Enregistrer</button></div>
-  </div></div>
+    <div className="row"><button type="button" className="btn sec" disabled={busy} onClick={onClose}>Annuler</button>
+      <button className="btn" disabled={busy || !f.nom.trim()}>{busy ? 'Enregistrement…' : 'Enregistrer'}</button></div>
+  </form></div>
 }
 
 function AchatForm({ a, pmes, bagPriceCdf, cdfPerUsd, pricingAvailable, onSave, onClose }) {
@@ -3744,7 +3884,10 @@ function AchatForm({ a, pmes, bagPriceCdf, cdfPerUsd, pricingAvailable, onSave, 
   const rateIsValid = Number.isFinite(previewRate) && previewRate > 0
   const amountCdf = amount == null ? null : f.devise === 'CDF' ? amount : rateIsValid ? amount * previewRate : null
   const amountUsd = amount == null ? null : f.devise === 'USD' ? amount : rateIsValid ? amount / previewRate : null
-  const submit = () => {
+  const [submitting, setSubmitting] = useState(false)
+  const submit = async event => {
+    event.preventDefault()
+    if (submitting) return
     if (isBagPurchase && !pricingAvailable) {
       alert('Applique d’abord la migration de tarification des achats sur le projet Supabase GTWM.')
       return
@@ -3758,15 +3901,16 @@ function AchatForm({ a, pmes, bagPriceCdf, cdfPerUsd, pricingAvailable, onSave, 
       alert('Pour enregistrer un nouvel achat ou compléter ses montants, renseigne la désignation, le prix unitaire et la devise.')
       return
     }
-    onSave({
+    setSubmitting(true)
+    try { await onSave({
       ...f,
       designation: isBagPurchase ? 'Sacs-poubelle' : f.designation,
       unite: isBagPurchase ? 'sacs' : f.unite,
       prixUnitaire: isBagPurchase ? bagPriceCdf : f.prixUnitaire,
       devise: isBagPurchase ? 'CDF' : f.devise,
-    })
+    }) } finally { setSubmitting(false) }
   }
-  return <div className="modal"><div className="box">
+  return <div className="modal"><form className="box" onSubmit={submit}>
     <h2>{f.id ? 'Modifier l’achat' : 'Enregistrer un achat'}</h2>
     <div className="grid">
       <div className="full"><label>PME</label><select value={f.pmeId} onChange={e => setF({ ...f, pmeId: +e.target.value })}>{[...pmes].sort((a, b) => a.id - b.id).map((p, index) => <option key={p.id} value={p.id}>{index + 1} — {p.nom}</option>)}</select></div>
@@ -3791,9 +3935,9 @@ function AchatForm({ a, pmes, bagPriceCdf, cdfPerUsd, pricingAvailable, onSave, 
         </>}
       {isBagPurchase && !pricingAvailable && <p className="full notice">La migration de tarification doit être appliquée dans Supabase GTWM avant d’enregistrer un achat de sacs.</p>}
     </div>
-    <div className="row"><button className="btn sec" onClick={onClose}>Annuler</button>
-      <button className="btn" onClick={submit} disabled={isBagPurchase && !pricingAvailable}>Enregistrer</button></div>
-  </div></div>
+    <div className="row"><button type="button" className="btn sec" onClick={onClose} disabled={submitting}>Annuler</button>
+      <button className="btn" disabled={submitting || isBagPurchase && !pricingAvailable}>{submitting ? 'Enregistrement…' : 'Enregistrer'}</button></div>
+  </form></div>
 }
 
 function MoratoriumForm({ pmes, today, busy, onSave, onClose }) {
