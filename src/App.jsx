@@ -2169,7 +2169,7 @@ export default function App() {
       <nav aria-label="Navigation principale">
         {(inspectionOnlyRole
           ? [['inspections', 'Inspections PME']]
-          : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(hasPermission('purchase.read') || canCreatePurchase ? [['bag-sales', 'Récupération des sacs']] : []), ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
+          : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
           <button key={k} className={activeTab === k ? 'on' : ''} onClick={() => { setTab(k); if (k === 'activity') setUnreadActivityCount(0); if (k !== 'pme') { setFStatAut(''); setFStatMin('') } }}>
             {l}{k === 'activity' && unreadActivityCount > 0 && <span className="activity-count">{unreadActivityCount}</span>}
           </button>)}
@@ -2413,9 +2413,10 @@ export default function App() {
               {canDeletePurchase && <button className="btn sec" onClick={() => delAchat(a.id)}>Suppr.</button>}
             </div>}</td></tr>)}
         </tbody></table></div>
+        {(hasPermission('purchase.read') || canCreatePurchase) && <Suspense fallback={<p role="status">Chargement du suivi des sacs…</p>}>
+          <BagSales session={session} canRead={hasPermission('purchase.read')} canCreate={canCreatePurchase} canUpdate={canUpdatePurchase} />
+        </Suspense>}
       </>}
-
-      {activeTab === 'bag-sales' && <Suspense fallback={<p role="status">Chargement du suivi des sacs…</p>}><BagSales session={session} canRead={hasPermission('purchase.read')} canCreate={canCreatePurchase} canUpdate={canUpdatePurchase} /></Suspense>}
 
       {activeTab === 'users' && canManageStaff && <StaffManager
         users={staffUsers}
