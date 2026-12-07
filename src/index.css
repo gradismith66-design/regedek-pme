@@ -1057,7 +1057,7 @@ td:first-child b {
 .modal {
   position: fixed;
   inset: 0;
-  z-index: 5;
+  z-index: 30;
   display: flex;
   align-items: center;
   justify-content: center;
