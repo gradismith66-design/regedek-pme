@@ -61,7 +61,7 @@ Create:
 
 ## Agent inspecteur matrix
 
-The forward migration `20261203090000_inspector_role_and_scoped_access.sql` assigns only `moyelac@gmail.com` and `bembodieudonne01@gmail.com` to `inspecteur`. The role's effective permissions must be exactly `pme.read`, `document.read`, `inspection.read`, `inspection.create`, and `inspection.attachments.manage`; it must not inherit `inspection.schedule`, PME write permissions, purchases, settings, or staff-management permissions.
+The forward migration `20261203090000_inspector_role_and_scoped_access.sql` assigns only `moyelac@gmail.com` and `bembodieudonne01@gmail.com` to `inspecteur`. The role's effective permissions must be exactly `pme.read`, `document.read`, `inspection.read`, `inspection.create`, and `inspection.attachments.manage`; it must not inherit `inspection.schedule`, PME write permissions, purchases, settings, or staff-management permissions. The separate self-scheduling policy allows only creating an appointment for the signed-in inspector on an active PME awaiting inspection; it does not grant general scheduling or reassignment rights.
 
 | Principal | Resource / operation | Expected |
 |---|---|---|
@@ -74,7 +74,9 @@ The forward migration `20261203090000_inspector_role_and_scoped_access.sql` assi
 | Agent inspecteur | SELECT another inspector's appointment/report/attachment, including a different appointment for a PME also assigned to this inspector | Deny |
 | Agent inspecteur | INSERT report for own assigned appointment while PME is pending inspection | Allow |
 | Agent inspecteur | INSERT report for another inspector's or unassigned appointment | Deny |
-| Agent inspecteur | INSERT or UPDATE appointment / change appointment assignment | Deny |
+| Agent inspecteur | INSERT an appointment for self on an active PME awaiting inspection | Allow |
+| Agent inspecteur | INSERT an appointment for another inspector or a PME outside the pending-inspection status | Deny |
+| Agent inspecteur | UPDATE an appointment or change its assignment | Deny |
 | Agent inspecteur | Upload an attachment to own assigned appointment/report | Allow |
 | Agent inspecteur | Deactivate an attachment or delete its Storage object | Deny |
 | Agent inspecteur | Read dossier/authorization histories and PME documents for active PME rows | Allow, read-only |

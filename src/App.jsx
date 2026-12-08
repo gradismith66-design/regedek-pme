@@ -865,7 +865,10 @@ export default function App() {
     && role === 'inspecteur' && canReadInspections && canCreateInspection
   const inspectionOnlyRole = isInspectionOnlyRole(role)
   const activeTab = tab
-  const canScheduleInspections = permissionsVerified && networkAvailable && hasPermission('inspection.schedule')
+  const canScheduleInspections = permissionsVerified && networkAvailable && (
+    hasPermission('inspection.schedule')
+    || (role === 'inspecteur' && hasPermission('inspection.attachments.manage'))
+  )
   const canUpdateInspections = permissionsVerified && networkAvailable && hasPermission('inspection.update')
   const canManagePhysicalInspectionDocuments = permissionsVerified && networkAvailable && hasPermission('inspection.documents.manage')
   const canManageInspectionAttachments = permissionsVerified && networkAvailable
@@ -1867,6 +1870,7 @@ export default function App() {
     attachmentHistory={inspectionAttachmentHistory}
     canCreateInspection={canCreateInspection}
     canManageAssignedAppointments={canManageAssignedAppointments}
+    canScheduleInspections={canScheduleInspections}
     canExportInspections={permissionsVerified && canReadInspections}
     onExportInspections={exportInspectionReport}
     canManageAttachments={canManageInspectionAttachments}
@@ -2652,7 +2656,7 @@ function AccessDenied({ notice, onSignOut }) {
 
 function InspectorWorkspace({
   tab, setTab, session, stats, appointments, reports, pmes, history, attachments,
-  attachmentHistory, canCreateInspection, canManageAssignedAppointments, canExportInspections,
+  attachmentHistory, canCreateInspection, canManageAssignedAppointments, canScheduleInspections, canExportInspections,
   onExportInspections, canManageAttachments, canRemoveAttachments,
   notice, onSignOut, onSaveReport, onAssignedStatusChange, onUpload, onOpen, onDownload, onPreview, onRemove,
 }) {
@@ -2746,10 +2750,12 @@ function InspectorWorkspace({
         history={history}
         attachments={attachments}
         attachmentHistory={attachmentHistory}
-        canSchedule={false}
+        canSchedule={canScheduleInspections}
         canUpdate={false}
         canCreateInspection={canCreateInspection}
         canManageAssignedAppointments={canManageAssignedAppointments}
+        currentUserId={session.user.id}
+        currentUserName={session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email || ''}
         canManageAttachments={canManageAttachments}
         canRemoveAttachments={canRemoveAttachments}
         onSave={() => false}
@@ -2957,6 +2963,9 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
   const [activeStatus, setActiveStatus] = useState('PLANIFIEE')
   const pmeNames = new Map(pmes.map(pme => [String(pme.id), pme.nom]))
   const pmeById = new Map(pmes.map(pme => [String(pme.id), pme]))
+  const schedulablePmes = canManageAssignedAppointments
+    ? pmes.filter(pme => pme.authorizationStatus === 'EN_ATTENTE_INSPECTION')
+    : pmes
   const reportByAppointment = new Map(reports.filter(report => report.appointmentId).map(report => [report.appointmentId, report]))
   const startEdit = appointment => setForm({
     id: appointment.id,
@@ -3001,17 +3010,19 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
       <div className="grid">
         <div><label>PME à inspecter</label><select value={form.pmeId} disabled={Boolean(form.id)} onChange={event => setForm(current => ({ ...current, pmeId: event.target.value }))} required>
           <option value="">Sélectionner une PME</option>
-          {pmes.map(pme => <option key={pme.id} value={pme.id}>{pme.nom} · PME n° {pme.numero}</option>)}
+          {schedulablePmes.map(pme => <option key={pme.id} value={pme.id}>{pme.nom} · PME n° {pme.id}</option>)}
         </select></div>
         <div><label>Date et heure</label><input type="datetime-local" value={form.scheduledAt} onChange={event => setForm(current => ({ ...current, scheduledAt: event.target.value }))} required /></div>
         <div><label>Lieu de l’inspection</label><input value={form.location} onChange={event => setForm(current => ({ ...current, location: event.target.value }))} required /></div>
-        <div><label>Compte inspecteur</label><select value={form.inspectorId || ''} onChange={event => {
-          const inspector = agents.find(agent => agent.user_id === event.target.value)
-          setForm(current => ({ ...current, inspectorId: event.target.value, inspectorName: inspector?.email || current.inspectorName }))
-        }} required>
-          <option value="">Sélectionner un inspecteur</option>
-          {agents.map(agent => <option key={agent.user_id} value={agent.user_id}>{agent.email} · {agent.role === 'inspecteur' ? 'Agent inspecteur' : agent.role === 'admin' ? 'Administrateur' : 'Agent'}</option>)}
-        </select></div>
+        {canManageAssignedAppointments
+          ? <div><label>Inspecteur désigné</label><p>{currentUserName || 'Compte inspecteur connecté'}</p></div>
+          : <div><label>Compte inspecteur</label><select value={form.inspectorId || ''} onChange={event => {
+            const inspector = agents.find(agent => agent.user_id === event.target.value)
+            setForm(current => ({ ...current, inspectorId: event.target.value, inspectorName: inspector?.email || current.inspectorName }))
+          }} required>
+            <option value="">Sélectionner un inspecteur</option>
+            {agents.map(agent => <option key={agent.user_id} value={agent.user_id}>{agent.email} · {agent.role === 'inspecteur' ? 'Agent inspecteur' : agent.role === 'admin' ? 'Administrateur' : 'Agent'}</option>)}
+          </select></div>}
         <div><label>Nom complet de l’inspecteur</label><input value={form.inspectorName} onChange={event => setForm(current => ({ ...current, inspectorName: event.target.value }))} required /></div>
         <div className="full"><label>Observations ou instructions</label><textarea rows="3" value={form.instructions} onChange={event => setForm(current => ({ ...current, instructions: event.target.value }))} /></div>
       </div>
