@@ -61,12 +61,13 @@ Create:
 
 ## Agent inspecteur matrix
 
-The forward migration `20261203090000_inspector_role_and_scoped_access.sql` assigns only `moyelac@gmail.com` and `bembodieudonne01@gmail.com` to `inspecteur`. The role's effective permissions must be exactly `pme.read`, `inspection.read`, `inspection.create`, and `inspection.attachments.manage`; it must not inherit `inspection.schedule`, administrative PME permissions, purchases, documents, settings, or staff-management permissions.
+The forward migration `20261203090000_inspector_role_and_scoped_access.sql` assigns only `moyelac@gmail.com` and `bembodieudonne01@gmail.com` to `inspecteur`. The role's effective permissions must be exactly `pme.read`, `document.read`, `inspection.read`, `inspection.create`, and `inspection.attachments.manage`; it must not inherit `inspection.schedule`, PME write permissions, purchases, settings, or staff-management permissions.
 
 | Principal | Resource / operation | Expected |
 |---|---|---|
 | Agent inspecteur | `my_permissions()` | Return only the four inspection permissions above |
-| Agent inspecteur | SELECT `public.pmes` directly through PostgREST | Deny |
+| Agent inspecteur | SELECT active `public.pmes` directly through PostgREST | Allow, read-only |
+| Agent inspecteur | SELECT archived PME rows | Deny |
 | Agent inspecteur | Call `inspector_assigned_pmes()` | Return only assigned PME identity/contact/location fields |
 | Agent inspecteur | Call `inspector_dashboard_stats()` | Return aggregate counts only; deny other roles |
 | Agent inspecteur | SELECT assigned appointments, reports, inspection attachments and linked physical documents | Allow |
@@ -76,10 +77,12 @@ The forward migration `20261203090000_inspector_role_and_scoped_access.sql` assi
 | Agent inspecteur | INSERT or UPDATE appointment / change appointment assignment | Deny |
 | Agent inspecteur | Upload an attachment to own assigned appointment/report | Allow |
 | Agent inspecteur | Deactivate an attachment or delete its Storage object | Deny |
-| Agent inspecteur | Read administrative dossier/authorization histories, moratoria, moratorium files, PME documents, purchases, server settings, or another staff profile | Deny |
+| Agent inspecteur | Read dossier/authorization histories and PME documents for active PME rows | Allow, read-only |
+| Agent inspecteur | Read moratoria, moratorium files, purchases, server settings, or another staff profile | Deny |
 | Agent inspecteur | Read own account details in the personal settings screen | Allow |
-| Agent inspecteur | Change PME authorization status or administrative fields | Deny |
-| Agent inspecteur | Open browser/mobile administrative routes directly | No data or administrative operation; redirect/block |
+| Agent inspecteur | Insert, update, or delete PME rows; change authorization or dossier fields | Deny |
+| Agent inspecteur | Open a PME detail view in browser/mobile | Allow read-only; no PME edit controls |
+| Agent inspecteur | Open other browser/mobile administrative routes directly | No data or administrative operation; redirect/block |
 | Agent / supervisor / admin not assigned | Existing application access after migration | Preserve all prior effective permissions |
 | Agent inspecteur | Report own open assigned appointment | Insert report and atomically move appointment to `EFFECTUEE`; append history |
 | Agent inspecteur | Report canceled/completed or another inspector's appointment | Deny |

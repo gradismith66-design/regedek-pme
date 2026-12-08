@@ -2656,7 +2656,9 @@ function InspectorWorkspace({
   onExportInspections, canManageAttachments, canRemoveAttachments,
   notice, onSignOut, onSaveReport, onAssignedStatusChange, onUpload, onOpen, onDownload, onPreview, onRemove,
 }) {
-  const nav = [['dash', 'Tableau de bord'], ['inspections', 'Inspection'], ['cfg', 'Réglages']]
+  const [pmeSearch, setPmeSearch] = useState('')
+  const [selectedPmeId, setSelectedPmeId] = useState(null)
+  const nav = [['dash', 'Tableau de bord'], ['pmes', 'PME'], ['inspections', 'Inspection'], ['cfg', 'Réglages']]
   const cards = [
     ['PME enregistrées', stats?.total_pmes],
     ['PME autorisées', stats?.authorized_pmes],
@@ -2664,6 +2666,10 @@ function InspectorWorkspace({
     ['Déjà inspectées', stats?.inspected_pmes],
     ['Non conformes', stats?.non_compliant_pmes],
   ]
+  const normalizedSearch = pmeSearch.trim().toLocaleLowerCase('fr')
+  const filteredPmes = pmes.filter(pme => [pme.nom, pme.type, pme.contact, pme.tel, pme.email, pme.communes, String(pme.id)]
+    .some(value => String(value || '').toLocaleLowerCase('fr').includes(normalizedSearch)))
+  const selectedPme = pmes.find(pme => pme.id === selectedPmeId)
   return <div className="inspector-workspace">
     <header className="app-header">
       <Brand compact />
@@ -2685,6 +2691,52 @@ function InspectorWorkspace({
             <h2>{label}</h2>
             <strong className="metric-value">{Number(value ?? 0).toLocaleString('fr-FR')}</strong>
           </section>)}
+        </div>
+      </section>}
+      {tab === 'pmes' && <section className="box inspector-pme-registry">
+        <h1>Registre des PME</h1>
+        <p>Consultation en lecture seule des PME accessibles à votre compte.</p>
+        <div className="inspector-pme-layout">
+          <div>
+            <label htmlFor="inspector-pme-search">Rechercher une PME</label>
+            <input id="inspector-pme-search" className="inspector-pme-search" value={pmeSearch} onChange={event => setPmeSearch(event.target.value)} placeholder="Nom, numéro, contact, commune…" />
+            <p>{filteredPmes.length.toLocaleString('fr-FR')} PME</p>
+            <div className="inspector-pme-list">
+              {filteredPmes.map(pme => <button
+                key={pme.id}
+                type="button"
+                className={`inspector-pme-row${selectedPmeId === pme.id ? ' is-selected' : ''}`}
+                aria-pressed={selectedPmeId === pme.id}
+                onClick={() => setSelectedPmeId(pme.id)}
+              >
+                <strong>{pme.nom}</strong>
+                <span>PME n° {pme.id} · {pme.type || 'Type non renseigné'}</span>
+                <span>{pme.communes || pme.adresse || 'Localisation non renseignée'}</span>
+              </button>)}
+              {!filteredPmes.length && <p>Aucune PME ne correspond à la recherche.</p>}
+            </div>
+          </div>
+          <section className="inspector-pme-detail" aria-live="polite">
+            {selectedPme ? <>
+              <h2>{selectedPme.nom}</h2>
+              <dl className="inspector-pme-fields">
+                <div><dt>Numéro PME</dt><dd>{selectedPme.id}</dd></div>
+                <div><dt>Catégorie</dt><dd>{selectedPme.type || '—'}</dd></div>
+                <div><dt>Statut du dossier</dt><dd>{DOSSIER_LABELS[selectedPme.dossierStatus] || selectedPme.dossierStatus || '—'}</dd></div>
+                <div><dt>Statut d’autorisation</dt><dd>{AUTH_LABELS[selectedPme.authorizationStatus] || selectedPme.authorizationStatus || '—'}</dd></div>
+                <div><dt>Référence d’autorisation</dt><dd>{selectedPme.authorizationReference || selectedPme.numAut || '—'}</dd></div>
+                <div><dt>Délivrée le</dt><dd>{fmt(selectedPme.authorizationIssueDate || selectedPme.dateAut)}</dd></div>
+                <div><dt>Expire le</dt><dd>{fmt(selectedPme.authorizationExpiryDate || selectedPme.expAut)}</dd></div>
+                <div><dt>Contact</dt><dd>{selectedPme.contact || '—'}{selectedPme.fonction ? ` · ${selectedPme.fonction}` : ''}</dd></div>
+                <div><dt>Téléphone</dt><dd>{selectedPme.tel || '—'}</dd></div>
+                <div><dt>E-mail</dt><dd>{selectedPme.email || '—'}</dd></div>
+                <div><dt>Adresse</dt><dd>{selectedPme.adresse || '—'}</dd></div>
+                <div><dt>Communes</dt><dd>{selectedPme.communes || '—'}</dd></div>
+                <div><dt>Quartiers</dt><dd>{selectedPme.quartiers || '—'}</dd></div>
+                <div><dt>Statut juridique</dt><dd>{selectedPme.statutJuridique || '—'}</dd></div>
+              </dl>
+            </> : <p>Sélectionnez une PME pour consulter sa fiche.</p>}
+          </section>
         </div>
       </section>}
       {tab === 'inspections' && <InspectionPlanning
