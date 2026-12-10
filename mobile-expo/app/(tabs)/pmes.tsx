@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 
 import { useAuth } from '@/src/auth/AuthProvider'
 import { Badge, BodyText, Card, ErrorState, Header, LoadingState, Page } from '@/src/components/Ui'
-import { authorizationLabels, fetchPmes, type Pme } from '@/src/lib/data'
+import { authorizationLabels, fetchPmes, fetchScheduledAppointments, type Appointment, type Pme } from '@/src/lib/data'
 import { cachePmes, readCachedPmes } from '@/src/lib/inspectionQueue'
 import { colors } from '@/src/theme'
 
@@ -15,6 +15,7 @@ export default function PmesScreen() {
   const [statusFilter, setStatusFilter] = useState('')
   const [archivedOnly, setArchivedOnly] = useState(false)
   const [rows, setRows] = useState<Pme[]>([])
+  const [scheduledAppointments, setScheduledAppointments] = useState<Appointment[]>([])
   const [count, setCount] = useState(0)
   const [page, setPage] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -24,10 +25,11 @@ export default function PmesScreen() {
 
   const load = useCallback(async () => {
     if (!accessVerified || !canRead || !session) {
-      setRows([]); setCount(0); setLoading(false); setError('')
+      setRows([]); setScheduledAppointments([]); setCount(0); setLoading(false); setError('')
       return
     }
     if (!online) {
+      setScheduledAppointments([])
       if (role === 'inspecteur') {
         const cached = await readCachedPmes(session.user.id)
         const term = search.trim().toLocaleLowerCase('fr')
@@ -45,15 +47,26 @@ export default function PmesScreen() {
       const result = await fetchPmes(search, page * pageSize, pageSize, role === 'inspecteur', statusFilter, archivedOnly)
       setRows(result.rows)
       setCount(result.count)
+      if (permissions.includes('inspection.read')) {
+        try {
+          setScheduledAppointments(await fetchScheduledAppointments(result.rows.map(pme => pme.id)))
+        } catch {
+          setScheduledAppointments([])
+          setError('Liste des PME chargée, mais les inspections planifiées ne sont pas accessibles.')
+        }
+      } else {
+        setScheduledAppointments([])
+      }
       if (role === 'inspecteur') await cachePmes(session.user.id, result.rows)
     } catch (reason) {
       setRows([])
+      setScheduledAppointments([])
       setCount(0)
       setError(reason instanceof Error ? reason.message : 'Chargement des PME impossible.')
     } finally {
       setLoading(false)
     }
-  }, [online, accessVerified, canRead, search, page, role, session, pageSize, statusFilter, archivedOnly])
+  }, [online, accessVerified, canRead, search, page, role, session, pageSize, statusFilter, archivedOnly, permissions])
 
   useFocusEffect(useCallback(() => {
     void load()
@@ -94,7 +107,12 @@ export default function PmesScreen() {
       {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
       {!loading && !error && !rows.length ? <BodyText muted>Aucune PME accessible ne correspond à la recherche.</BodyText> : null}
       {rows.map(pme => (
-        <PmeCard key={pme.id} pme={pme} onPress={() => router.push(`/pmes/${pme.id}`)} />
+        <PmeCard
+          key={pme.id}
+          pme={pme}
+          appointments={scheduledAppointments.filter(appointment => appointment.pme_id === pme.id)}
+          onPress={() => router.push(`/pmes/${pme.id}`)}
+        />
       ))}
       {count > pageSize ? (
         <View style={styles.pagination}>
@@ -121,7 +139,7 @@ export default function PmesScreen() {
   )
 }
 
-function PmeCard({ pme, onPress }: { pme: Pme; onPress: () => void }) {
+function PmeCard({ pme, appointments, onPress }: { pme: Pme; appointments: Appointment[]; onPress: () => void }) {
   const status = pme.authorization_status || ''
   const tone = status === 'AUTORISE' ? 'green' : status === 'NON_CONFORME' || status === 'EXPIRE' ? 'red' : 'orange'
   return (
@@ -134,6 +152,13 @@ function PmeCard({ pme, onPress }: { pme: Pme; onPress: () => void }) {
         <Text style={styles.pmeType}>{pme.type || 'Type non renseigné'}{pme.communes ? ` · ${pme.communes}` : ''}</Text>
         <Badge tone={tone}>{authorizationLabels[status] || 'Statut non renseigné'}</Badge>
         {pme.dossier_status ? <Text style={styles.pmeType}>Dossier : {pme.dossier_status.replaceAll('_', ' ').toLocaleLowerCase('fr')}</Text> : null}
+        {appointments.map(appointment => (
+          <View key={appointment.id} style={styles.appointmentSummary}>
+            <Text style={styles.appointmentTitle}>{appointment.status === 'REPORTEE' ? 'Inspection reportée' : 'Inspection planifiée'}</Text>
+            <Text style={styles.pmeType}>{new Date(appointment.scheduled_at).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })} · {appointment.location || 'Lieu non renseigné'}</Text>
+            <Text style={styles.pmeType}>Inspecteur : {appointment.inspector_name || 'Non renseigné'}</Text>
+          </View>
+        ))}
       </Card>
     </Pressable>
   )
@@ -145,6 +170,8 @@ const styles = StyleSheet.create({
   pmeName: { flex: 1, color: colors.green, fontSize: 15, fontWeight: '800', lineHeight: 20 },
   chevron: { color: colors.greenMid, fontSize: 25, lineHeight: 25 },
   pmeType: { color: colors.muted, fontSize: 12, lineHeight: 18 },
+  appointmentSummary: { gap: 2, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.line },
+  appointmentTitle: { color: colors.blue, fontSize: 12, fontWeight: '800' },
   pressed: { opacity: 0.7 },
   pagination: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 8 },
   pageButton: { minHeight: 42, justifyContent: 'center', paddingHorizontal: 10 },

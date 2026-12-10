@@ -148,6 +148,18 @@ export async function fetchPmes(search: string, from = 0, pageSize = 30, include
   return { rows: (data ?? []) as Pme[], count: count ?? 0 }
 }
 
+export async function fetchScheduledAppointments(pmeIds: number[]) {
+  if (!pmeIds.length) return [] as Appointment[]
+  const client = assertBackend()
+  const { data, error } = await client.from('pme_inspection_appointments')
+    .select('id,pme_id,scheduled_at,location,inspector_id,inspector_name,instructions,status,status_reason,status_observations')
+    .in('pme_id', pmeIds)
+    .in('status', ['PLANIFIEE', 'REPORTEE'])
+    .order('scheduled_at', { ascending: true })
+  if (error) throw error
+  return (data ?? []) as Appointment[]
+}
+
 export async function fetchDashboard(canReadInspections = true) {
   const client = assertBackend()
   const [pmeResult, appointmentResult, reportResult] = await Promise.all([
