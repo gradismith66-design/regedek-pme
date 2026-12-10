@@ -30,7 +30,7 @@ const localDateTimeInput = value => {
 const normalize = (v) => (v ?? '').toString().trim()
 const supabaseProjectHost = import.meta.env.VITE_SUPABASE_URL?.match(/^https?:\/\/([^/]+)/)?.[1] || 'inconnu'
 const FIRST_ADMIN_EMAIL = 'gradismith66@gmail.com'
-const INSPECTION_APPOINTMENT_LABELS = { PLANIFIEE: 'Planifiée', EFFECTUEE: 'Effectuée', REPORTEE: 'Reportée', ANNULEE: 'Annulée' }
+const INSPECTION_APPOINTMENT_LABELS = { PLANIFIEE: 'Planifiée', VALIDEE: 'Validée', EFFECTUEE: 'Effectuée', REPORTEE: 'Reportée', ANNULEE: 'Annulée' }
 const PHYSICAL_DOCUMENT_STATUSES = ['ATTENDU', 'PRESENTE', 'MANQUANT', 'NON_CONFORME']
 const PHYSICAL_DOCUMENT_LABELS = { ATTENDU: 'Attendu', PRESENTE: 'Présenté', MANQUANT: 'Manquant', NON_CONFORME: 'Non conforme' }
 const PHYSICAL_DOCUMENT_SUGGESTIONS = ['Documents administratifs', 'Pièce d’identité du représentant', 'RCCM', 'Document d’autorisation', 'Agrément']
@@ -232,7 +232,7 @@ const toPme = (p) => ({
 })
 const toDocument = d => ({ id: d.id, pmeId: d.pme_id, name: d.document_name, required: d.is_required, status: d.status, path: d.storage_path, filename: d.original_filename, mime: d.mime_type, size: d.file_size, observations: d.observations, rejectionReason: d.rejection_reason, createdAt: d.created_at, updatedAt: d.updated_at })
 const toInspection = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, result: x.result, observations: x.observations, date: x.inspection_date, visitedAt: x.visited_at, visitLatitude: x.visit_latitude, visitLongitude: x.visit_longitude, visitLocationStatus: x.visit_location_status, nonConformities: x.non_conformities, recommendations: x.recommendations, followUp: x.follow_up, inspectorId: x.inspector_id, inspectorName: x.inspector_name, createdAt: x.created_at })
-const toAppointment = x => ({ id: x.id, pmeId: x.pme_id, scheduledAt: x.scheduled_at, location: x.location, inspectorId: x.inspector_id, inspectorName: x.inspector_name, instructions: x.instructions, status: x.status, statusReason: x.status_reason || '', statusObservations: x.status_observations || '', createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
+const toAppointment = x => ({ id: x.id, pmeId: x.pme_id, scheduledAt: x.scheduled_at, location: x.location, inspectorId: x.inspector_id, inspectorName: x.inspector_name, instructions: x.instructions, status: x.status, statusReason: x.status_reason || '', statusObservations: x.status_observations || '', validationReason: x.validation_reason || '', validatedAt: x.validated_at || null, validatedBy: x.validated_by || null, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
 const toInspectionAttachment = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, reportId: x.report_id, path: x.storage_path, fileName: x.file_name, mimeType: x.mime_type, fileSize: x.file_size, uploadedBy: x.uploaded_by, uploadedAt: x.uploaded_at, isActive: x.is_active, captureSource: x.capture_source, capturedAt: x.captured_at, latitude: x.latitude, longitude: x.longitude, locationStatus: x.location_status })
 const toPhysicalInspectionDocument = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, name: x.document_name, expected: x.is_expected, status: x.status, observations: x.observations, checkedAt: x.checked_at, checkedBy: x.checked_by, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
 const toHistory = h => ({ ...h, actor: h.actor_id })
@@ -1389,137 +1389,206 @@ export default function App() {
   }
   const syncOfflineOperations = userId => syncPendingOfflineOperations({ supabase, userId })
   const saveInspection = async (pmeId, report) => {
-    if (!permissionsVerified || !canAccessInspections || !canCreateInspection) return false
+    if (!permissionsVerified || !canAccessInspections || !canCreateInspection) {
+      reportError(new Error('Votre session ne dispose pas de la permission pour enregistrer un compte rendu.'))
+      return false
+    }
     let data
     let error
-    if (role === 'inspecteur' && !report.appointmentId) {
-      const result = await supabase.rpc('save_inspector_visit_report', {
-        p_operation_id: crypto.randomUUID(),
-        p_pme_id: pmeId,
-        p_result: report.result,
-        p_observations: report.observations,
-        p_inspection_date: report.date || undefined,
-        p_inspector_name: report.inspectorName.trim(),
-        p_visited_at: report.visitedAt || null,
-        p_recommendations: report.recommendations || '',
-        p_follow_up: report.followUp || '',
-        p_non_conformities: report.nonConformities || '',
-        p_visit_latitude: report.visitLatitude ?? null,
-        p_visit_longitude: report.visitLongitude ?? null,
-        p_visit_location_status: report.visitLocationStatus || 'unavailable',
-      })
-      data = Array.isArray(result.data) ? result.data[0] : result.data
-      error = result.error
-    } else {
-      const result = await supabase.from('pme_inspection_reports').insert({
-        pme_id: pmeId,
-        appointment_id: report.appointmentId || null,
-        result: report.result,
-        observations: report.observations,
-        inspection_date: report.date || undefined,
-        visited_at: report.visitedAt || null,
-        non_conformities: report.nonConformities || '',
-        recommendations: report.recommendations || '',
-        follow_up: report.followUp || '',
-        visit_latitude: report.visitLatitude ?? null,
-        visit_longitude: report.visitLongitude ?? null,
-        visit_location_status: report.visitLocationStatus || 'unavailable',
-        inspector_name: report.inspectorName.trim(),
-      }).select().single()
-      data = result.data
-      error = result.error
+    const controller = new AbortController()
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000)
+    try {
+      if (role === 'inspecteur' && !report.appointmentId) {
+        const result = await supabase.rpc('save_inspector_visit_report', {
+          p_operation_id: crypto.randomUUID(),
+          p_pme_id: pmeId,
+          p_result: report.result,
+          p_observations: report.observations,
+          p_inspection_date: report.date || undefined,
+          p_inspector_name: report.inspectorName.trim(),
+          p_visited_at: report.visitedAt || null,
+          p_recommendations: report.recommendations || '',
+          p_follow_up: report.followUp || '',
+          p_non_conformities: report.nonConformities || '',
+          p_visit_latitude: report.visitLatitude ?? null,
+          p_visit_longitude: report.visitLongitude ?? null,
+          p_visit_location_status: report.visitLocationStatus || 'unavailable',
+        }).abortSignal(controller.signal)
+        data = Array.isArray(result.data) ? result.data[0] : result.data
+        error = result.error
+      } else {
+        const result = await supabase.from('pme_inspection_reports').insert({
+          pme_id: pmeId,
+          appointment_id: report.appointmentId || null,
+          result: report.result,
+          observations: report.observations,
+          inspection_date: report.date || undefined,
+          visited_at: report.visitedAt || null,
+          non_conformities: report.nonConformities || '',
+          recommendations: report.recommendations || '',
+          follow_up: report.followUp || '',
+          visit_latitude: report.visitLatitude ?? null,
+          visit_longitude: report.visitLongitude ?? null,
+          visit_location_status: report.visitLocationStatus || 'unavailable',
+          inspector_name: report.inspectorName.trim(),
+        }).abortSignal(controller.signal).select().single()
+        data = result.data
+        error = result.error
+      }
+    } catch (requestError) {
+      void Promise.all([
+        fetchAll('pme_inspection_appointments', 'scheduled_at', false),
+        fetchAll('pme_inspection_reports', 'inspection_date', false),
+      ]).then(([appointmentRows, reportRows]) => {
+        setInspectionAppointments(appointmentRows.map(toAppointment))
+        setInspections(reportRows.map(toInspection))
+      }).catch(() => {})
+      reportError(controller.signal.aborted
+        ? new Error('Le serveur ne répond pas après 20 secondes. Vérifiez le compte rendu avant de réessayer.')
+        : new Error(requestError instanceof Error ? requestError.message : 'La connexion au serveur a échoué.'))
+      return false
+    } finally {
+      window.clearTimeout(timeoutId)
     }
     if (error) { reportError(error); return false }
     if (!data) { reportError(new Error('Le serveur n’a retourné aucun compte rendu.')); return false }
     setInspections(current => [toInspection(data), ...current])
-    if (data.appointment_id && !report.appointmentId) {
-      try {
-        const [appointmentRows, history] = await Promise.all([
-          fetchAll('pme_inspection_appointments', 'scheduled_at', false),
-          fetchAll('pme_inspection_appointment_history', 'created_at', false),
-        ])
-        setInspectionAppointments(appointmentRows.map(toAppointment))
+    const successMessage = 'Compte rendu enregistré.'
+    setNotice(successMessage)
+    if (data.appointment_id) {
+      void Promise.all([
+        fetchAll('pme_inspection_appointments', 'scheduled_at', false),
+        fetchAll('pme_inspection_appointment_history', 'created_at', false),
+      ]).then(([appointmentRows, history]) => {
+        const updatedAppointments = appointmentRows.map(toAppointment)
+        setInspectionAppointments(updatedAppointments)
         setInspectionAppointmentHistory(history)
-      } catch (historyError) {
-        setNotice(`Compte rendu enregistré; actualisation du rendez-vous impossible : ${historyError.message}`)
-        return data
-      }
-    } else if (report.appointmentId) {
-      setInspectionAppointments(current => current.map(item => item.id === report.appointmentId
-        ? { ...item, status: 'EFFECTUEE', statusReason: 'Compte rendu d’inspection enregistré.' }
-        : item))
-      try {
-        const history = await fetchAll('pme_inspection_appointment_history', 'created_at', false)
-        setInspectionAppointmentHistory(history)
-      } catch (historyError) {
-        setNotice(`Compte rendu enregistré et inspection marquée effectuée. Historique non actualisé : ${historyError.message}`)
-        return data
-      }
+        const appointment = updatedAppointments.find(item => item.id === data.appointment_id)
+        setNotice(appointment?.status === 'EFFECTUEE'
+          ? 'Compte rendu enregistré. Inspection marquée effectuée et historique actualisé.'
+          : 'Compte rendu enregistré; le statut du rendez-vous n’a pas été confirmé comme effectué.')
+      }).catch(refreshError => {
+        setNotice(`${successMessage} Le statut ou l’historique n’a pas pu être actualisé : ${refreshError.message}`)
+      })
+    } else {
+      setNotice('Compte rendu enregistré.')
     }
-    setNotice('Compte rendu enregistré. Inspection marquée effectuée et historique conservé.')
     return data
   }
-  const updateAssignedInspectionAppointment = async (appointmentId, status, scheduledAt, reason, observations) => {
-    if (!canManageAssignedAppointments) return false
-    const { data, error } = await supabase.rpc('update_assigned_inspection_appointment', {
-      p_appointment_id: appointmentId,
-      p_status: status,
-      p_scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
-      p_reason: reason.trim(),
-      p_observations: observations.trim(),
-    })
-    if (error) { reportError(error); return false }
-    const savedRow = Array.isArray(data) ? data[0] : data
+  const transitionInspectionAppointment = async (appointmentId, status, scheduledAt, reason, observations) => {
+    const inspectorTransition = canManageAssignedAppointments && ['REPORTEE', 'ANNULEE'].includes(status)
+    if (!permissionsVerified || !networkAvailable || (!canUpdateInspections && !inspectorTransition)) {
+      reportError(new Error('Votre session ne dispose pas des autorisations nécessaires pour cette transition.'))
+      return false
+    }
+    const reasonText = normalize(reason)
+    if (!reasonText) {
+      reportError(new Error('Le motif de cette action est obligatoire.'))
+      return false
+    }
+    const scheduledDate = status === 'REPORTEE' ? new Date(scheduledAt) : null
+    if (status === 'REPORTEE' && (!Number.isFinite(scheduledDate.getTime()) || scheduledDate.getTime() <= Date.now())) {
+      reportError(new Error('Choisissez une nouvelle date et une heure futures valides.'))
+      return false
+    }
+    const controller = new AbortController()
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000)
+    let result
+    try {
+      result = await supabase.rpc('transition_inspection_appointment', {
+        p_appointment_id: appointmentId,
+        p_status: status,
+        p_scheduled_at: scheduledDate?.toISOString() || null,
+        p_reason: reasonText,
+        p_observations: normalize(observations),
+      }).abortSignal(controller.signal)
+    } catch (error) {
+      if (controller.signal.aborted) {
+        void fetchAll('pme_inspection_appointments', 'scheduled_at', false)
+          .then(rows => setInspectionAppointments(rows.map(toAppointment)))
+          .catch(() => {})
+      }
+      reportError(controller.signal.aborted
+        ? new Error('Le serveur ne répond pas après 20 secondes. Actualisez la liste avant de réessayer.')
+        : new Error(error instanceof Error ? error.message : 'La connexion au serveur a échoué.'))
+      return false
+    } finally {
+      window.clearTimeout(timeoutId)
+    }
+    if (result.error) { reportError(result.error); return false }
+    const savedRow = Array.isArray(result.data) ? result.data[0] : result.data
     if (!savedRow) {
-      reportError(new Error('Le serveur n’a retourné aucun rendez-vous après la mise à jour.'))
+      reportError(new Error('Le serveur n’a retourné aucun rendez-vous après la transition.'))
       return false
     }
     const saved = toAppointment(savedRow)
     setInspectionAppointments(current => current.map(item => item.id === saved.id ? saved : item))
-    try {
-      const history = await fetchAll('pme_inspection_appointment_history', 'created_at', false)
-      setInspectionAppointmentHistory(history)
-    } catch (historyError) {
-      setNotice(`Statut enregistré. Historique non actualisé : ${historyError.message}`)
-      return true
-    }
-    setNotice(status === 'REPORTEE'
-      ? 'Inspection reportée et historique mis à jour.'
-      : 'Inspection annulée et historique mis à jour.')
+    const successMessage = status === 'VALIDEE'
+      ? 'Inspection validée avec succès.'
+      : status === 'REPORTEE'
+        ? 'Inspection reportée avec succès.'
+        : 'Inspection annulée avec succès.'
+    setNotice(successMessage)
+    void fetchAll('pme_inspection_appointment_history', 'created_at', false)
+      .then(setInspectionAppointmentHistory)
+      .catch(error => setNotice(`${successMessage} Historique non actualisé : ${error.message}`))
     return true
   }
   const saveInspectionAppointment = async appointment => {
-    if (!canAccessInspections || (!appointment.id && !canScheduleInspections) || (appointment.id && !canUpdateInspections)) return false
-    const scheduledAt = new Date(appointment.scheduledAt)
-    if (!Number.isFinite(scheduledAt.getTime())) {
-      reportError(new Error('La date et l’heure du rendez-vous sont invalides.'))
+    if (!permissionsVerified || !canAccessInspections || (!appointment.id && !canScheduleInspections) || (appointment.id && !canUpdateInspections)) {
+      reportError(new Error('Votre session ne dispose pas des autorisations nécessaires pour enregistrer ce rendez-vous.'))
       return false
     }
-    const payload = {
-      pme_id: appointment.pmeId,
+    if (!appointment.pmeId || !appointment.location.trim() || !appointment.inspectorId || !appointment.inspectorName.trim()) {
+      reportError(new Error('Sélectionnez une PME, un inspecteur et renseignez le lieu de l’inspection.'))
+      return false
+    }
+    const scheduledAt = new Date(appointment.scheduledAt)
+    if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
+      reportError(new Error('Choisissez une date et une heure futures valides pour le rendez-vous.'))
+      return false
+    }
+    const sharedPayload = {
       scheduled_at: scheduledAt.toISOString(),
       location: appointment.location.trim(),
       inspector_id: appointment.inspectorId || null,
       inspector_name: appointment.inspectorName.trim(),
       instructions: appointment.instructions.trim(),
-      status: appointment.status,
     }
-    const result = appointment.id
-      ? await supabase.from('pme_inspection_appointments').update(payload).eq('id', appointment.id).select().single()
-      : await supabase.from('pme_inspection_appointments').insert(payload).select().single()
+    const payload = appointment.id
+      ? { ...sharedPayload, updated_by: session.user.id }
+      : { ...sharedPayload, pme_id: appointment.pmeId, status: 'PLANIFIEE', created_by: session.user.id, updated_by: session.user.id }
+    const controller = new AbortController()
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000)
+    let result
+    try {
+      result = appointment.id
+        ? await supabase.from('pme_inspection_appointments').update(payload).eq('id', appointment.id).abortSignal(controller.signal).select().single()
+        : await supabase.from('pme_inspection_appointments').insert(payload).abortSignal(controller.signal).select().single()
+    } catch (error) {
+      if (controller.signal.aborted) {
+        void fetchAll('pme_inspection_appointments', 'scheduled_at', false)
+          .then(rows => setInspectionAppointments(rows.map(toAppointment)))
+          .catch(() => {})
+      }
+      reportError(controller.signal.aborted
+        ? new Error('Le serveur ne répond pas après 20 secondes. Vérifiez la liste avant de réessayer.')
+        : new Error(error instanceof Error ? error.message : 'La connexion au serveur a échoué.'))
+      return false
+    } finally {
+      window.clearTimeout(timeoutId)
+    }
     if (result.error) { reportError(result.error); return false }
+    if (!result.data) { reportError(new Error('Le serveur n’a retourné aucun rendez-vous.')); return false }
     const saved = toAppointment(result.data)
     setInspectionAppointments(current => appointment.id
       ? current.map(item => item.id === saved.id ? saved : item)
       : [saved, ...current])
-    let historyWarning = ''
-    try {
-      const history = await fetchAll('pme_inspection_appointment_history', 'created_at', false)
-      setInspectionAppointmentHistory(history)
-    } catch (error) {
-      historyWarning = ` Le rendez-vous est enregistré, mais l’historique n’a pas pu être rechargé : ${error.message}`
-    }
-    setNotice(historyWarning || (appointment.id ? 'Rendez-vous d’inspection modifié et historisé.' : 'Inspection planifiée et ajoutée à l’historique.'))
+    const successMessage = appointment.id ? 'Rendez-vous d’inspection modifié avec succès.' : 'Inspection planifiée avec succès.'
+    setNotice(successMessage)
+    void fetchAll('pme_inspection_appointment_history', 'created_at', false)
+      .then(setInspectionAppointmentHistory)
+      .catch(error => setNotice(`${successMessage} Historique non actualisé : ${error.message}`))
     return true
   }
   const savePhysicalInspectionDocument = async document => {
@@ -1878,7 +1947,7 @@ export default function App() {
     notice={notice}
     onSignOut={signOut}
     onSaveReport={saveInspection}
-    onAssignedStatusChange={updateAssignedInspectionAppointment}
+    onTransitionAppointment={transitionInspectionAppointment}
     onUpload={uploadInspectionAttachments}
     onOpen={openInspectionAttachment}
     onDownload={downloadInspectionAttachment}
@@ -2348,6 +2417,7 @@ export default function App() {
         currentUserName={session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email || ''}
         onSave={saveInspectionAppointment}
         onSaveReport={saveInspection}
+        onTransitionAppointment={transitionInspectionAppointment}
         onUpload={uploadInspectionAttachments}
         onOpen={openInspectionAttachment}
         onDownload={downloadInspectionAttachment}
@@ -2659,7 +2729,7 @@ function InspectorWorkspace({
   tab, setTab, session, stats, appointments, reports, pmes, history, attachments,
   attachmentHistory, canCreateInspection, canManageAssignedAppointments, canScheduleInspections, canExportInspections,
   onExportInspections, canManageAttachments, canRemoveAttachments,
-  notice, onSignOut, onSaveReport, onAssignedStatusChange, onUpload, onOpen, onDownload, onPreview, onRemove,
+  notice, onSignOut, onSaveReport, onTransitionAppointment, onUpload, onOpen, onDownload, onPreview, onRemove,
 }) {
   const [pmeSearch, setPmeSearch] = useState('')
   const [selectedPmeId, setSelectedPmeId] = useState(null)
@@ -2761,7 +2831,7 @@ function InspectorWorkspace({
         canRemoveAttachments={canRemoveAttachments}
         onSave={() => false}
         onSaveReport={onSaveReport}
-        onAssignedStatusChange={onAssignedStatusChange}
+        onTransitionAppointment={onTransitionAppointment}
         onUpload={onUpload}
         onOpen={onOpen}
         onDownload={onDownload}
@@ -2917,7 +2987,7 @@ function AuthorizationEditor({ pme, onSave }) {
   </form>
 }
 
-function InspectionForm({ onSave, appointmentId = null }) {
+function InspectionForm({ onSave, onBusyChange = () => {}, appointmentId = null }) {
   const [result, setResult] = useState('CONFORME')
   const [observations, setObservations] = useState('')
   const [inspectorName, setInspectorName] = useState('')
@@ -2928,6 +2998,8 @@ function InspectionForm({ onSave, appointmentId = null }) {
   const [recommendations, setRecommendations] = useState('')
   const [followUp, setFollowUp] = useState('')
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submitLock = useRef(false)
   const captureGps = () => {
     if (!navigator.geolocation) { setGps(null); setGpsStatus('unavailable'); return }
     navigator.geolocation.getCurrentPosition(position => {
@@ -2939,32 +3011,44 @@ function InspectionForm({ onSave, appointmentId = null }) {
   }
   const submit = async e => {
     e.preventDefault()
-    if (!observations.trim() || !inspectorName.trim()) return
+    if (submitLock.current) return
+    if (!observations.trim() || !inspectorName.trim()) {
+      setError('Le compte rendu et les agents participants sont obligatoires.')
+      return
+    }
+    submitLock.current = true
     setBusy(true)
+    onBusyChange(true)
+    setError('')
     try {
       const ok = await onSave({ appointmentId, result, observations: observations.trim(), date: visitedAt.slice(0, 10), visitedAt: visitedAt ? new Date(visitedAt).toISOString() : null, visitLatitude: gps?.latitude ?? null, visitLongitude: gps?.longitude ?? null, visitLocationStatus: gpsStatus, nonConformities, recommendations, followUp, inspectorName: inspectorName.trim() })
       if (ok) { setObservations(''); setInspectorName(''); setNonConformities(''); setRecommendations(''); setFollowUp('') }
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : 'L’enregistrement du compte rendu a échoué.')
     } finally {
+      submitLock.current = false
       setBusy(false)
+      onBusyChange(false)
     }
   }
   return <form className="admin-editor inspection-editor" onSubmit={submit}>
-    <h3>Ajouter un résultat d'inspection · rapport historisé</h3>
+    <h3>Compte rendu de l’inspection</h3>
     <div className="grid">
       <div><label>Résultat</label><select value={result} onChange={e => setResult(e.target.value)}><option value="CONFORME">Conforme</option><option value="CONFORME_AVEC_OBSERVATIONS">Conforme avec observations</option><option value="NON_CONFORME">Non conforme</option><option value="REINSPECTION_REQUISE">Inspection à reprogrammer</option></select></div>
       <div><label>Date et heure de la visite</label><input type="datetime-local" value={visitedAt} onChange={e => setVisitedAt(e.target.value)} required /></div>
       <div className="full inspection-gps-control"><label>Coordonnées GPS</label><span>{gps ? `${gps.latitude.toFixed(6)}, ${gps.longitude.toFixed(6)}` : gpsStatus === 'denied' ? 'Autorisation refusée' : 'Position indisponible'}</span><button type="button" className="btn sec" onClick={captureGps}>Utiliser ma position réelle</button></div>
-      <div className="full"><label>Nom complet de l’inspecteur</label><input value={inspectorName} onChange={e => setInspectorName(e.target.value)} required /></div>
-      <div className="full"><label>Constats et observations</label><textarea rows="3" value={observations} onChange={e => setObservations(e.target.value)} required /></div>
+      <div className="full"><label>Agents ayant participé à l’inspection</label><input value={inspectorName} onChange={e => setInspectorName(e.target.value)} required /></div>
+      <div className="full"><label>Compte rendu de l’inspection</label><textarea rows="3" value={observations} onChange={e => setObservations(e.target.value)} required /></div>
       <div className="full"><label>Non-conformités constatées</label><textarea rows="2" value={nonConformities} onChange={e => setNonConformities(e.target.value)} /></div>
       <div className="full"><label>Recommandations</label><textarea rows="2" value={recommendations} onChange={e => setRecommendations(e.target.value)} /></div>
       <div className="full"><label>Suites à donner</label><textarea rows="2" value={followUp} onChange={e => setFollowUp(e.target.value)} /></div>
     </div>
-    <button className="btn" disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer le rapport d’inspection'}</button>
+    {error && <p className="notice" role="alert">{error}</p>}
+    <button className="btn" disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer le compte rendu'}</button>
   </form>
 }
 
-function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, canSchedule, canUpdate, canCreateInspection = false, canManageAssignedAppointments = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', onSave, onSaveReport, onAssignedStatusChange, onUpload, onOpen, onDownload, onPreview, onRemove }) {
+function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, canSchedule, canUpdate, canCreateInspection = false, canManageAssignedAppointments = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', onSave, onSaveReport, onTransitionAppointment, onUpload, onOpen, onDownload, onPreview, onRemove }) {
   const emptyForm = () => ({
     pmeId: '',
     scheduledAt: '',
@@ -2976,8 +3060,13 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
   })
   const [form, setForm] = useState(emptyForm)
   const [busy, setBusy] = useState(false)
+  const [formError, setFormError] = useState('')
   const [plannerOpen, setPlannerOpen] = useState(false)
   const [activeStatus, setActiveStatus] = useState('PLANIFIEE')
+  const [transitionTarget, setTransitionTarget] = useState(null)
+  const [reportTarget, setReportTarget] = useState(null)
+  const [reportBusy, setReportBusy] = useState(false)
+  const submitLock = useRef(false)
   const pmeNames = new Map(pmes.map(pme => [String(pme.id), pme.nom]))
   const pmeById = new Map(pmes.map(pme => [String(pme.id), pme]))
   const schedulablePmes = canManageAssignedAppointments
@@ -2996,16 +3085,30 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
   })
   const submit = async event => {
     event.preventDefault()
+    if (submitLock.current) return
+    submitLock.current = true
+    setFormError('')
     setBusy(true)
     try {
-      if (await onSave(form)) setForm(emptyForm())
+      if (await onSave(form)) {
+        setForm(emptyForm())
+        setFormError('')
+        if (!form.id) {
+          setPlannerOpen(false)
+          setActiveStatus('PLANIFIEE')
+        }
+      }
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'La planification a échoué. Réessaie.')
     } finally {
+      submitLock.current = false
       setBusy(false)
     }
   }
-  const statusClass = { PLANIFIEE: 'bleu', EFFECTUEE: 'vert', REPORTEE: 'orange', ANNULEE: 'gris' }
+  const statusClass = { PLANIFIEE: 'bleu', VALIDEE: 'bleu-fonce', EFFECTUEE: 'vert', REPORTEE: 'orange', ANNULEE: 'gris' }
   const categories = [
     { status: 'PLANIFIEE', label: 'Inspections planifiées' },
+    { status: 'VALIDEE', label: 'Inspections validées' },
     { status: 'EFFECTUEE', label: 'Inspections effectuées' },
     { status: 'REPORTEE', label: 'Inspections repoussées' },
     { status: 'ANNULEE', label: 'Inspections annulées' },
@@ -3024,6 +3127,7 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
     </header>
     {(canSchedule && plannerOpen || canUpdate && form.id) && <form className="admin-editor inspection-editor" onSubmit={submit}>
       <h3>{form.id ? 'Modifier le rendez-vous' : 'Nouvelle inspection planifiée'}</h3>
+      {formError && <p className="notice" role="alert">{formError}</p>}
       <div className="grid">
         <div><label>PME à inspecter</label><select value={form.pmeId} disabled={Boolean(form.id)} onChange={event => setForm(current => ({ ...current, pmeId: event.target.value }))} required>
           <option value="">Sélectionner une PME</option>
@@ -3096,20 +3200,21 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
               onRemove={onRemove}
             />
           </section>}
-          {!report && canCreateInspection && ['PLANIFIEE', 'REPORTEE'].includes(appointment.status) && (
+          {appointment.status === 'VALIDEE' && <>
+            <div className="inspection-detail-wide"><dt>Motif de validation</dt><dd>{appointment.validationReason || appointment.statusReason || '—'}</dd></div>
+            <div><dt>Validation enregistrée</dt><dd>{appointment.validatedAt ? new Date(appointment.validatedAt).toLocaleString('fr-FR') : '—'} · par {appointment.validatedBy || '—'}</dd></div>
+          </>}
+          {!report && canCreateInspection && ['PLANIFIEE', 'VALIDEE', 'REPORTEE'].includes(appointment.status) && (
             pme?.authorizationStatus !== 'EN_ATTENTE_INSPECTION'
               ? <p className="inspection-inline-note">Le statut administratif actuel ne permet pas encore d’enregistrer un rapport.</p>
-              : <details className="inspection-report-entry">
-                <summary>Confirmer la réalisation et renseigner le rapport</summary>
-                <p>En enregistrant le compte rendu, le rendez-vous sera marqué « Effectuée ».</p>
-                <InspectionForm appointmentId={appointment.id} onSave={reportData => onSaveReport(appointment.pmeId, reportData)} />
-              </details>
+              : <button className="btn" type="button" onClick={() => setReportTarget(appointment)}>Effectuer</button>
           )}
-          {canManageAssignedAppointments && ['PLANIFIEE', 'REPORTEE'].includes(appointment.status) && !report && <AssignedAppointmentActions
-            appointment={appointment}
-            onSubmit={onAssignedStatusChange}
-          />}
-          {canUpdate && <div className="inspection-manager-actions">
+          {!report && ['PLANIFIEE', 'VALIDEE', 'REPORTEE'].includes(appointment.status) && (canUpdate || canManageAssignedAppointments) && <div className="inspection-manager-actions">
+            {canUpdate && appointment.status !== 'VALIDEE' && <button className="btn" type="button" onClick={() => setTransitionTarget({ appointment, status: 'VALIDEE' })}>Valider</button>}
+            <button className="btn sec" type="button" onClick={() => setTransitionTarget({ appointment, status: 'REPORTEE' })}>Reporter</button>
+            <button className="btn red" type="button" onClick={() => setTransitionTarget({ appointment, status: 'ANNULEE' })}>Annuler</button>
+          </div>}
+          {canUpdate && ['PLANIFIEE', 'VALIDEE', 'REPORTEE'].includes(appointment.status) && <div className="inspection-manager-actions">
             <button className="btn sec" type="button" onClick={() => startEdit(appointment)}>Modifier le rendez-vous</button>
           </div>}
           <InspectionAttachmentManager
@@ -3130,63 +3235,103 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
     </div> : <p className="inspection-empty">Aucune inspection dans cette catégorie.</p>}
     <h3 className="inspection-history-heading">Historique des opérations</h3>
     {history.length ? <ul className="history-list">{history.map(event => <li key={event.id}>
-      <strong>{event.action === 'PLANIFICATION' ? 'Rendez-vous planifié' : 'Rendez-vous mis à jour'}</strong>
+      <strong>{{ PLANIFICATION: 'Inspection planifiée', MODIFICATION: 'Inspection modifiée', VALIDATION: 'Inspection validée', REALISATION: 'Inspection effectuée', REPORT: 'Inspection reportée', ANNULATION: 'Inspection annulée' }[event.action] || 'Inspection mise à jour'}</strong>
       {' · '}{pmeNames.get(String(event.pme_id)) || `PME n° ${event.pme_id}`}
       {' · '}{new Date(event.created_at).toLocaleString('fr-FR')}
       {' · utilisateur '}{event.actor_id || '—'}
-      {event.after_data?.status && ` · ${INSPECTION_APPOINTMENT_LABELS[event.after_data.status] || event.after_data.status}`}
-      {event.after_data?.status_reason && ` · Motif : ${event.after_data.status_reason}`}
+      {event.after_data?.status && ` · ${event.before_data?.status ? `${INSPECTION_APPOINTMENT_LABELS[event.before_data.status] || event.before_data.status} → ` : ''}${INSPECTION_APPOINTMENT_LABELS[event.after_data.status] || event.after_data.status}`}
+      {(event.after_data?.validation_reason || event.after_data?.status_reason) && ` · Motif : ${event.after_data.validation_reason || event.after_data.status_reason}`}
+      {event.after_data?.status_observations && ` · Observations : ${event.after_data.status_observations}`}
       {event.before_data?.scheduled_at && event.after_data?.scheduled_at && event.before_data.scheduled_at !== event.after_data.scheduled_at
         ? ` · Ancienne date : ${new Date(event.before_data.scheduled_at).toLocaleString('fr-FR')} · Nouvelle date : ${new Date(event.after_data.scheduled_at).toLocaleString('fr-FR')}` : ''}
     </li>)}</ul> : <p>Aucune modification enregistrée.</p>}
+    {transitionTarget && <InspectionTransitionDialog
+      appointment={transitionTarget.appointment}
+      status={transitionTarget.status}
+      onClose={() => setTransitionTarget(null)}
+      onSubmit={onTransitionAppointment}
+    />}
+    {reportTarget && <div className="inspection-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !reportBusy) setReportTarget(null) }}>
+      <section className="inspection-dialog inspection-report-dialog" role="dialog" aria-modal="true" aria-labelledby="inspection-report-dialog-title">
+        <header className="inspection-dialog-heading">
+          <div><h3 id="inspection-report-dialog-title">Effectuer l’inspection</h3><p>{pmeNames.get(String(reportTarget.pmeId)) || `PME n° ${reportTarget.pmeId}`} · {new Date(reportTarget.scheduledAt).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</p></div>
+          <button className="btn sec" type="button" disabled={reportBusy} onClick={() => setReportTarget(null)}>Fermer</button>
+        </header>
+        <p>Le rendez-vous ne sera marqué « Effectuée » qu’après l’enregistrement du compte rendu.</p>
+        <InspectionForm
+          appointmentId={reportTarget.id}
+          onBusyChange={setReportBusy}
+          onSave={async reportData => {
+            const saved = await onSaveReport(reportTarget.pmeId, reportData)
+            if (saved) setReportTarget(null)
+            return saved
+          }}
+        />
+      </section>
+    </div>}
   </section>
 }
 
-function AssignedAppointmentActions({ appointment, onSubmit }) {
-  const [mode, setMode] = useState('')
+function InspectionTransitionDialog({ appointment, status, onClose, onSubmit }) {
   const [scheduledAt, setScheduledAt] = useState('')
   const [reason, setReason] = useState('')
   const [observations, setObservations] = useState('')
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submitLock = useRef(false)
+  const actionLabels = { VALIDEE: 'Valider cette inspection', REPORTEE: 'Reporter cette inspection', ANNULEE: 'Annuler cette inspection' }
+  const reasonLabels = { VALIDEE: 'Motif de validation', REPORTEE: 'Motif du report', ANNULEE: 'Motif d’annulation' }
+  const examples = {
+    VALIDEE: 'Documents vérifiés, inspection confirmée, conditions réunies…',
+    REPORTEE: 'Responsable indisponible, documents attendus, agents indisponibles…',
+    ANNULEE: 'Entreprise fermée, accès impossible, erreur de programmation…',
+  }
   const submit = async event => {
     event.preventDefault()
-    if (!reason.trim()) return
-    if (mode === 'ANNULEE' && !window.confirm(`Annuler l’inspection ? Motif : ${reason.trim()}`)) return
+    if (submitLock.current) return
+    if (!reason.trim()) {
+      setError('Le motif est obligatoire.')
+      return
+    }
+    submitLock.current = true
     setBusy(true)
+    setError('')
     try {
-      const saved = await onSubmit(appointment.id, mode, scheduledAt, reason, observations)
-      if (saved) {
-        setMode('')
-        setScheduledAt('')
-        setReason('')
-        setObservations('')
-      }
+      const saved = await onSubmit(appointment.id, status, scheduledAt, reason, observations)
+      if (saved) onClose()
+    } catch (reasonError) {
+      setError(reasonError instanceof Error ? reasonError.message : 'La transition a échoué. Réessaie.')
     } finally {
+      submitLock.current = false
       setBusy(false)
     }
   }
-  return <div className="inspection-assigned-actions">
-    {!mode ? <div className="row">
-      <button className="btn sec" type="button" onClick={() => setMode('REPORTEE')}>Reporter</button>
-      <button className="btn red" type="button" onClick={() => setMode('ANNULEE')}>Annuler l’inspection</button>
-    </div> : <form className="inspection-status-form" onSubmit={submit}>
-      <h4>{mode === 'REPORTEE' ? 'Reporter cette inspection' : 'Annuler cette inspection'}</h4>
-      {mode === 'REPORTEE' && <label>Nouvelle date et heure
-        <input type="datetime-local" value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} required />
-      </label>}
-      <label>Motif obligatoire
-        <textarea value={reason} onChange={event => setReason(event.target.value)} rows="2" required />
-      </label>
-      {mode === 'REPORTEE' && <label>Observations complémentaires
-        <textarea value={observations} onChange={event => setObservations(event.target.value)} rows="2" />
-      </label>}
-      <div className="row">
-        <button className="btn sec" type="button" disabled={busy} onClick={() => setMode('')}>Retour</button>
-        <button className={mode === 'ANNULEE' ? 'btn red' : 'btn'} disabled={busy || !reason.trim()}>
-          {busy ? 'Enregistrement…' : mode === 'REPORTEE' ? 'Confirmer le report' : 'Confirmer l’annulation'}
-        </button>
-      </div>
-    </form>}
+  return <div className="inspection-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}>
+    <section className="inspection-dialog" role="dialog" aria-modal="true" aria-labelledby="inspection-dialog-title">
+      <header className="inspection-dialog-heading">
+        <h3 id="inspection-dialog-title">{actionLabels[status]}</h3>
+        <button className="btn sec" type="button" disabled={busy} onClick={onClose}>Fermer</button>
+      </header>
+      <p>PME n° {appointment.pmeId} · {new Date(appointment.scheduledAt).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</p>
+      <form className="inspection-status-form" onSubmit={submit}>
+        {status === 'REPORTEE' && <label>Nouvelle date et heure *
+          <input type="datetime-local" value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} required />
+        </label>}
+        <label>{reasonLabels[status]} *
+          <textarea value={reason} onChange={event => setReason(event.target.value)} rows="3" required placeholder={examples[status]} />
+        </label>
+        <label>Observations complémentaires
+          <textarea value={observations} onChange={event => setObservations(event.target.value)} rows="3" />
+        </label>
+        {error && <p className="notice" role="alert">{error}</p>}
+        <div className="row">
+          <button className="btn sec" type="button" disabled={busy} onClick={onClose}>Retour</button>
+          <button className={status === 'ANNULEE' ? 'btn red' : 'btn'} disabled={busy || !reason.trim()}>
+            {busy ? 'Enregistrement…' : status === 'VALIDEE' ? 'Confirmer la validation' : status === 'REPORTEE' ? 'Confirmer le report' : 'Confirmer l’annulation'}
+          </button>
+        </div>
+      </form>
+    </section>
   </div>
 }
 

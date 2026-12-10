@@ -63,6 +63,7 @@ const getLatestPmeInspection = (pmeId, appointments, reports) => {
 
 const appointmentLabels = {
   PLANIFIEE: 'Planifiée',
+  VALIDEE: 'Validée',
   EFFECTUEE: 'Effectuée',
   REPORTEE: 'Reportée',
   ANNULEE: 'Annulée',
@@ -131,9 +132,11 @@ const AUTHORIZATION_HEADERS = [
 const INSPECTION_HEADERS = [
   'Nom de la PME / Raison sociale',
   'Commune',
-  'Inspecteur',
+  'Agents participants',
   'Statut de l’inspection',
   'Date prévue',
+  'Date de validation',
+  'Validée par (ID)',
   'Date effective',
   'Résultat',
   'Observations',
@@ -154,9 +157,11 @@ const inspectionRows = (pmes, appointments, reports) => {
       appointment.inspectorName || '',
       appointmentLabels[appointment.status] || appointment.status || '',
       formatDateTime(appointment.scheduledAt),
+      formatDateTime(appointment.validatedAt),
+      appointment.validatedBy || '',
       formatDate(report?.date),
       inspectionResultLabels[report?.result] || report?.result || '',
-      [appointment.statusReason, appointment.statusObservations, report?.observations].filter(Boolean).join(' | '),
+      [appointment.validationReason, appointment.statusReason, appointment.statusObservations, report?.observations].filter(Boolean).join(' | '),
     ]
   })
   const visibleAppointmentIds = new Set(appointments.map(item => String(item.id)))
@@ -298,6 +303,7 @@ export const createAdministrativeReportSheets = ({
       statusCounts.get(code) || 0,
     ]),
     ['Nombre d’inspections planifiées', canReadInspections ? visibleAppointments.filter(item => item.status === 'PLANIFIEE').length : 'Non accessible'],
+    ['Nombre d’inspections validées', canReadInspections ? visibleAppointments.filter(item => item.status === 'VALIDEE').length : 'Non accessible'],
     ['Nombre d’inspections effectuées', canReadInspections ? visibleAppointments.filter(item => item.status === 'EFFECTUEE').length : 'Non accessible'],
     ['Nombre d’inspections repoussées', canReadInspections ? visibleAppointments.filter(item => item.status === 'REPORTEE').length : 'Non accessible'],
     ['Nombre d’inspections annulées', canReadInspections ? visibleAppointments.filter(item => item.status === 'ANNULEE').length : 'Non accessible'],
@@ -333,7 +339,7 @@ export const createAdministrativeReportSheets = ({
       headers: INSPECTION_HEADERS,
       rows: canReadInspections ? inspectionRows(pmeRows, visibleAppointments, visibleReports) : [],
       statusColumnIndexes: [3],
-      widths: [32, 20, 30, 32, 24, 20, 30, 60],
+      widths: [32, 20, 30, 32, 24, 24, 38, 20, 30, 60],
     },
   ]
   return sheets
@@ -357,6 +363,7 @@ export const createInspectionReportSheets = ({
         ['Date de génération', generatedLabel],
         ['PME assignées visibles', pmes.length],
         ['Inspections planifiées', appointments.filter(item => item.status === 'PLANIFIEE').length],
+        ['Inspections validées', appointments.filter(item => item.status === 'VALIDEE').length],
         ['Inspections effectuées', appointments.filter(item => item.status === 'EFFECTUEE').length],
         ['Inspections repoussées', appointments.filter(item => item.status === 'REPORTEE').length],
         ['Inspections annulées', appointments.filter(item => item.status === 'ANNULEE').length],
@@ -369,7 +376,7 @@ export const createInspectionReportSheets = ({
       headers: INSPECTION_HEADERS,
       rows: inspectionRows(pmes, appointments, reports),
       statusColumnIndexes: [3],
-      widths: [32, 20, 30, 32, 24, 20, 30, 60],
+      widths: [32, 20, 30, 32, 24, 24, 38, 20, 30, 60],
     },
   ]
 }
