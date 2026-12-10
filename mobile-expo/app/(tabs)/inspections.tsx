@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useFocusEffect, useRouter } from 'expo-router'
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
@@ -21,6 +21,7 @@ const queueStatusLabels = {
 
 export default function InspectionsScreen() {
   const router = useRouter()
+  const { appointmentId: requestedAppointmentId } = useLocalSearchParams<{ appointmentId?: string }>()
   const { online, accessVerified, permissions, session, role } = useAuth()
   const [appointments, setAppointments] = useState<Appointment[]>([])
   const [reports, setReports] = useState<InspectionReport[]>([])
@@ -34,6 +35,11 @@ export default function InspectionsScreen() {
   const [localReports, setLocalReports] = useState<QueuedInspection[]>([])
   const canRead = permissions.includes('inspection.read')
   const inspectionOnlyAgent = isInspectionOnlyRole(role)
+  const focusedAppointmentId = Number(requestedAppointmentId)
+  const focusedAppointment = appointments.find(item => item.id === focusedAppointmentId)
+  const selectedStatus = focusedAppointment
+    ? reports.some(report => report.appointment_id === focusedAppointment.id) ? 'EFFECTUEE' : focusedAppointment.status
+    : activeStatus
 
   const load = useCallback(async () => {
     if (inspectionOnlyAgent && session) setLocalReports(await readInspectionQueue(session.user.id))
@@ -95,13 +101,16 @@ export default function InspectionsScreen() {
       </> : null}
       <View style={styles.statusTabs}>
         {appointmentStatuses.map(status => (
-          <Pressable key={status} accessibilityRole="tab" accessibilityState={{ selected: activeStatus === status }} onPress={() => setActiveStatus(status)} style={[styles.statusTab, activeStatus === status && styles.statusTabSelected]}>
-            <Text style={[styles.statusTabText, activeStatus === status && styles.statusTabTextSelected]}>{appointmentStatusLabels[status]} · {appointments.filter(item => item.status === status).length}</Text>
+          <Pressable key={status} accessibilityRole="tab" accessibilityState={{ selected: selectedStatus === status }} onPress={() => {
+            setActiveStatus(status)
+            if (requestedAppointmentId) router.replace('/(tabs)/inspections')
+          }} style={[styles.statusTab, selectedStatus === status && styles.statusTabSelected]}>
+            <Text style={[styles.statusTabText, selectedStatus === status && styles.statusTabTextSelected]}>{appointmentStatusLabels[status]} · {appointments.filter(item => item.status === status).length}</Text>
           </Pressable>
         ))}
       </View>
-      {!appointments.some(item => item.status === activeStatus) && !loading && !error ? <BodyText muted>Aucune inspection dans cette catégorie.</BodyText> : null}
-      {appointments.filter(item => item.status === activeStatus).map(item => {
+        {!appointments.some(item => item.status === selectedStatus) && !loading && !error ? <BodyText muted>Aucune inspection dans cette catégorie.</BodyText> : null}
+        {appointments.filter(item => item.status === selectedStatus).map(item => {
         const pme = pmes.find(row => row.id === item.pme_id)
         const report = reports.find(row => row.appointment_id === item.id)
         return (
@@ -137,15 +146,19 @@ export default function InspectionsScreen() {
             </Pressable>
           ))}
           {inspectionOnlyAgent && ['PLANIFIEE', 'REPORTEE'].includes(item.status) && !report ? (
-            activeReportAppointment === item.id ? (
+            activeReportAppointment === item.id || focusedAppointmentId === item.id ? (
               <InspectorReportEntry
                 appointment={item}
                 userId={session?.user.id || ''}
                 inspectorName={session?.user.user_metadata?.full_name || session?.user.email || ''}
-                onCancel={() => setActiveReportAppointment(null)}
+                onCancel={() => {
+                  setActiveReportAppointment(null)
+                  if (requestedAppointmentId) router.replace('/(tabs)/inspections')
+                }}
                 onSaved={async message => {
                   setFeedback(message)
                   setActiveReportAppointment(null)
+                  setActiveStatus('EFFECTUEE')
                   await load()
                 }}
               />

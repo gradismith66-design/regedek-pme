@@ -41,7 +41,7 @@ export default function PmeDetailScreen() {
   const canReadDocuments = permissions.includes('document.read')
   const canReadInspections = permissions.includes('inspection.read')
   const canUpload = permissions.includes('inspection.attachments.manage') || permissions.includes('inspection.schedule')
-  const canSchedule = canUpload && (role === 'agent' || role === 'admin')
+  const canSchedule = permissions.includes('inspection.schedule') && (role === 'agent' || role === 'admin')
   const canCreateFieldReport = role === 'inspecteur' && permissions.includes('inspection.create')
 
   const load = useCallback(async () => {
@@ -240,7 +240,7 @@ export default function PmeDetailScreen() {
           {!detail.documents.length && canReadDocuments ? <BodyText muted>Aucun document administratif visible.</BodyText> : null}
 
           <SectionTitle>Rendez-vous et inspections</SectionTitle>
-          {canCreateFieldReport ? <InspectorReportForm
+          {canCreateFieldReport && !detail.appointments.some(item => ['PLANIFIEE', 'REPORTEE'].includes(item.status)) ? <InspectorReportForm
             pmeId={pmeId}
             pme={detail.pme}
             userId={session?.user.id || ''}
@@ -256,6 +256,13 @@ export default function PmeDetailScreen() {
               <Text style={styles.meta}>{item.location} · {item.status.replaceAll('_', ' ')}</Text>
               <Text style={styles.meta}>Agent : {item.inspector_name || 'Non renseigné'}</Text>
               {item.instructions ? <BodyText>{item.instructions}</BodyText> : null}
+              {canCreateFieldReport && ['PLANIFIEE', 'REPORTEE'].includes(item.status) && !detail.reports.some(report => report.appointment_id === item.id) ? (
+                <ActionButton
+                  label="Ouvrir l’inspection planifiée"
+                  secondary
+                  onPress={() => router.push({ pathname: '/(tabs)/inspections', params: { appointmentId: String(item.id) } })}
+                />
+              ) : null}
             </Card>
           ))}
           {detail.reports.map(report => (
