@@ -61,26 +61,32 @@ Create:
 
 ## Agent inspecteur matrix
 
-The forward migration `20261203090000_inspector_role_and_scoped_access.sql` assigns only `moyelac@gmail.com` and `bembodieudonne01@gmail.com` to `inspecteur`. The role's effective permissions must be exactly `pme.read`, `document.read`, `inspection.read`, `inspection.create`, and `inspection.attachments.manage`; it must not inherit `inspection.schedule`, PME write permissions, purchases, settings, or staff-management permissions. The separate self-scheduling policy allows only creating an appointment for the signed-in inspector on an active PME awaiting inspection; it does not grant general scheduling or reassignment rights.
+The forward migrations assign only the explicitly configured inspector accounts to `inspecteur`. The role's effective permissions include `pme.read`, `document.read`, `inspection.read`, `inspection.create`, `inspection.attachments.manage`, `inspection.schedule.read`, `inspection.schedule.validate`, `inspection.schedule.reject`, and `inspection.schedule.reschedule`. It must not inherit `inspection.update`, `purchase.read`, financial write permissions, PME write permissions, settings, or staff-management permissions. The separate self-scheduling policy allows only creating an appointment for the signed-in inspector on an active PME awaiting inspection. Appointment visibility does not grant access to unassigned reports, inspection attachments, or payment tables.
 
 | Principal | Resource / operation | Expected |
 |---|---|---|
-| Agent inspecteur | `my_permissions()` | Return only the four inspection permissions above |
+| Agent inspecteur | `my_permissions()` | Return exactly the inspector permissions above; no `purchase.*` or payment permission |
 | Agent inspecteur | SELECT active `public.pmes` directly through PostgREST | Allow, read-only |
 | Agent inspecteur | SELECT archived PME rows | Deny |
 | Agent inspecteur | Call `inspector_assigned_pmes()` | Return only assigned PME identity/contact/location fields |
 | Agent inspecteur | Call `inspector_dashboard_stats()` | Return aggregate counts only; deny other roles |
-| Agent inspecteur | SELECT assigned appointments, reports, inspection attachments and linked physical documents | Allow |
-| Agent inspecteur | SELECT another inspector's appointment/report/attachment, including a different appointment for a PME also assigned to this inspector | Deny |
+| Agent inspecteur | SELECT all rows from `pme_inspection_appointments` through the schedule-read policy | Allow, read-only |
+| Agent inspecteur | SELECT all appointment-history rows through the schedule-read policy | Allow, read-only |
+| Agent inspecteur | SELECT another inspector's report, attachment, or linked physical document | Deny |
+| Agent inspecteur | SELECT any `bag_orders`, `bag_payments`, purchases, or cash/bank data | Deny |
+| Agent inspecteur | Read an inspection-linked payment record | No linked payment relation currently exists; must remain unavailable until a scoped schema/RLS design is approved |
 | Agent inspecteur | INSERT report for own assigned appointment while PME is pending inspection | Allow |
 | Agent inspecteur | INSERT report for another inspector's or unassigned appointment | Deny |
 | Agent inspecteur | INSERT an appointment for self on an active PME awaiting inspection | Allow |
 | Agent inspecteur | INSERT an appointment for another inspector or a PME outside the pending-inspection status | Deny |
-| Agent inspecteur | UPDATE an appointment or change its assignment | Deny |
+| Agent inspecteur | Direct UPDATE of any appointment or change its assignment | Deny |
+| Agent inspecteur | Validate any open appointment with `inspection.schedule.validate` and a reason | Allow through `transition_inspection_appointment`; append history |
+| Agent inspecteur | Reject any open appointment with `inspection.schedule.reject` and a reason | Allow through `transition_inspection_appointment`; append actor/time/history |
+| Agent inspecteur | Reschedule any open appointment with `inspection.schedule.reschedule`, future date, and reason | Allow through `transition_inspection_appointment`; preserve before/after date and history |
 | Agent inspecteur | Upload an attachment to own assigned appointment/report | Allow |
 | Agent inspecteur | Deactivate an attachment or delete its Storage object | Deny |
 | Agent inspecteur | Read dossier/authorization histories and PME documents for active PME rows | Allow, read-only |
-| Agent inspecteur | Read moratoria, moratorium files, purchases, server settings, or another staff profile | Deny |
+| Agent inspecteur | Read moratoria, moratorium files, purchases, payments, server settings, or another staff profile | Deny |
 | Agent inspecteur | Read own account details in the personal settings screen | Allow |
 | Agent inspecteur | Insert, update, or delete PME rows; change authorization or dossier fields | Deny |
 | Agent inspecteur | Open a PME detail view in browser/mobile | Allow read-only; no PME edit controls |

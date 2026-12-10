@@ -67,6 +67,7 @@ const appointmentLabels = {
   EFFECTUEE: 'Effectuée',
   REPORTEE: 'Reportée',
   ANNULEE: 'Annulée',
+  REJETEE: 'Rejetée',
 }
 const inspectionResultLabels = {
   CONFORME: 'Conforme',
@@ -307,6 +308,7 @@ export const createAdministrativeReportSheets = ({
     ['Nombre d’inspections effectuées', canReadInspections ? visibleAppointments.filter(item => item.status === 'EFFECTUEE').length : 'Non accessible'],
     ['Nombre d’inspections repoussées', canReadInspections ? visibleAppointments.filter(item => item.status === 'REPORTEE').length : 'Non accessible'],
     ['Nombre d’inspections annulées', canReadInspections ? visibleAppointments.filter(item => item.status === 'ANNULEE').length : 'Non accessible'],
+    ['Nombre d’inspections rejetées', canReadInspections ? visibleAppointments.filter(item => item.status === 'REJETEE').length : 'Non accessible'],
   ]
   authorizationRows.sort((a, b) => ADMINISTRATIVE_AUTHORIZATION_STATUSES
     .findIndex(status => status.code === a.status) - ADMINISTRATIVE_AUTHORIZATION_STATUSES
@@ -367,6 +369,7 @@ export const createInspectionReportSheets = ({
         ['Inspections effectuées', appointments.filter(item => item.status === 'EFFECTUEE').length],
         ['Inspections repoussées', appointments.filter(item => item.status === 'REPORTEE').length],
         ['Inspections annulées', appointments.filter(item => item.status === 'ANNULEE').length],
+        ['Inspections rejetées', appointments.filter(item => item.status === 'REJETEE').length],
       ],
       autoFilter: false,
       widths: [42, 30],

@@ -87,7 +87,7 @@ describe('administrative Excel report data', () => {
     }).map(record => record.id)).toEqual([1])
   })
 
-  it('keeps one row per PME and reports the five independent inspection categories', () => {
+  it('keeps one row per PME and reports the six independent inspection categories', () => {
     const records = [pme(1), pme(2)]
     const appointments = [
       { id: 11, pmeId: 1, inspectorName: 'Agent A', status: 'PLANIFIEE', scheduledAt: '2026-04-01T09:00:00Z' },
@@ -96,6 +96,7 @@ describe('administrative Excel report data', () => {
       { id: 14, pmeId: 2, inspectorName: 'Agent B', status: 'ANNULEE', scheduledAt: '2026-02-01T09:00:00Z' },
       { id: 15, pmeId: 3, inspectorName: 'Agent C', status: 'PLANIFIEE', scheduledAt: '2026-04-03T09:00:00Z' },
       { id: 16, pmeId: 2, inspectorName: 'Agent B', status: 'VALIDEE', scheduledAt: '2026-04-04T09:00:00Z', validatedAt: '2026-04-03T09:00:00Z', validatedBy: 'admin-1', validationReason: 'Documents vérifiés' },
+      { id: 17, pmeId: 2, inspectorName: 'Agent B', status: 'REJETEE', scheduledAt: '2026-04-05T09:00:00Z', statusReason: 'Informations incorrectes' },
     ]
     const sheets = createAdministrativeReportSheets({
       pmes: records,
@@ -106,12 +107,14 @@ describe('administrative Excel report data', () => {
     })
     expect(sheets).toHaveLength(4)
     expect(sheets[1].rows).toHaveLength(2)
-    expect(sheets[3].rows).toHaveLength(5)
-    expect(sheets[0].rows.slice(-5).map(row => row[1])).toEqual([1, 1, 1, 1, 1])
+    expect(sheets[3].rows).toHaveLength(6)
+    expect(sheets[0].rows.slice(-6).map(row => row[1])).toEqual([1, 1, 1, 1, 1, 1])
     expect(sheets[3].rows[4][3]).toBe('Validée')
     expect(sheets[3].rows[4][5]).toBe('03/04/2026 10:00')
     expect(sheets[3].rows[4][6]).toBe('admin-1')
     expect(sheets[3].rows[4][9]).toContain('Documents vérifiés')
+    expect(sheets[3].rows[5][3]).toBe('Rejetée')
+    expect(sheets[3].rows[5][9]).toContain('Informations incorrectes')
     expect(sheets.flatMap(sheet => [...sheet.headers, ...sheet.rows.flat()]).join(' '))
       .not.toMatch(/paiement|montant|solde|achat/i)
   })
