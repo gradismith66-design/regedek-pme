@@ -1459,26 +1459,42 @@ export default function App() {
     if (error) { reportError(error); return false }
     if (!data) { reportError(new Error('Le serveur n’a retourné aucun compte rendu.')); return false }
     setInspections(current => [toInspection(data), ...current])
-    const successMessage = 'Compte rendu enregistré.'
-    setNotice(successMessage)
     if (data.appointment_id) {
-      void Promise.all([
-        fetchAll('pme_inspection_appointments', 'scheduled_at', false),
-        fetchAll('pme_inspection_appointment_history', 'created_at', false),
-      ]).then(([appointmentRows, history]) => {
-        const updatedAppointments = appointmentRows.map(toAppointment)
-        setInspectionAppointments(updatedAppointments)
-        setInspectionAppointmentHistory(history)
-        const appointment = updatedAppointments.find(item => item.id === data.appointment_id)
-        setNotice(appointment?.status === 'EFFECTUEE'
-          ? 'Compte rendu enregistré. Inspection marquée effectuée et historique actualisé.'
-          : 'Compte rendu enregistré; le statut du rendez-vous n’a pas été confirmé comme effectué.')
-      }).catch(refreshError => {
-        setNotice(`${successMessage} Le statut ou l’historique n’a pas pu être actualisé : ${refreshError.message}`)
-      })
-    } else {
-      setNotice('Compte rendu enregistré.')
+      const statusController = new AbortController()
+      const statusTimeoutId = window.setTimeout(() => statusController.abort(), 15000)
+      let appointmentResult
+      try {
+        appointmentResult = await supabase.from('pme_inspection_appointments').select('*')
+          .eq('id', data.appointment_id)
+          .abortSignal(statusController.signal)
+          .maybeSingle()
+      } catch (statusError) {
+        void fetchAll('pme_inspection_appointments', 'scheduled_at', false)
+          .then(rows => setInspectionAppointments(rows.map(toAppointment)))
+          .catch(() => {})
+        setNotice(statusController.signal.aborted
+          ? 'Compte rendu enregistré, mais la confirmation du nouveau statut a dépassé 15 secondes. Actualisez la liste.'
+          : `Compte rendu enregistré, mais le statut n’a pas pu être vérifié : ${statusError.message}`)
+        return { ...data, appointmentStatus: null }
+      } finally {
+        window.clearTimeout(statusTimeoutId)
+      }
+      if (appointmentResult.error || !appointmentResult.data) {
+        setNotice(`Compte rendu enregistré, mais le statut du rendez-vous n’a pas pu être vérifié : ${appointmentResult.error?.message || 'rendez-vous introuvable'}`)
+        return { ...data, appointmentStatus: null }
+      }
+      const updatedAppointment = toAppointment(appointmentResult.data)
+      setInspectionAppointments(current => current.map(item => item.id === updatedAppointment.id ? updatedAppointment : item))
+      const statusMessage = updatedAppointment.status === 'EFFECTUEE'
+        ? 'Compte rendu enregistré. Inspection marquée effectuée.'
+        : `Compte rendu enregistré. Le statut reste « ${INSPECTION_APPOINTMENT_LABELS[updatedAppointment.status] || updatedAppointment.status} ».`
+      setNotice(statusMessage)
+      void fetchAll('pme_inspection_appointment_history', 'created_at', false)
+        .then(setInspectionAppointmentHistory)
+        .catch(historyError => setNotice(`${statusMessage} Historique non actualisé : ${historyError.message}`))
+      return { ...data, appointmentStatus: updatedAppointment.status }
     }
+    setNotice('Compte rendu enregistré.')
     return data
   }
   const transitionInspectionAppointment = async (appointmentId, status, scheduledAt, reason, observations) => {
@@ -3365,7 +3381,7 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
             const saved = await onSaveReport(reportTarget.pmeId, reportData)
             if (saved) {
               setReportTarget(null)
-              setActiveStatus('EFFECTUEE')
+              setActiveStatus(saved.appointmentStatus || 'TOUS')
             }
             return saved
           }}
