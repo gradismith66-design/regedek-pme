@@ -35,6 +35,8 @@
 .inspection-history-heading { margin: 12px 0 0; color: var(--navy-900); }
 .inspection-planning .inspection-attachment-list > li > span { line-height: 1.5; }
 .inspection-planning .admin-editor { width: 100%; }
+.pme-planned-inspection { display: grid; gap: 2px; margin-top: 8px; padding: 7px 9px; border-left: 3px solid #bd6d23; color: var(--ink); background: #fff7e8; font-size: 12px; line-height: 1.4; }
+.pme-planned-inspection strong { color: #82501e; }
 @media (max-width: 760px) {
   .inspection-heading { flex-direction: column; }
   .inspection-heading > .btn { width: 100%; }

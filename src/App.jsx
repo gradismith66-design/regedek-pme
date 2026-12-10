@@ -2319,6 +2319,7 @@ export default function App() {
         </div>
         <Table
           rows={filtered}
+          appointments={canReadInspections ? inspectionAppointments : []}
           onOpen={setDetail}
           onEdit={pme => setEdit(pme)}
           onArchive={pme => setPmeArchived(pme, true)}
@@ -2801,13 +2802,29 @@ function PasswordRecovery({ busy, notice, onSave }) {
   </section></main>
 }
 
-function Table({ rows, onOpen, onEdit, onArchive, onDelete, canEdit, canArchive, canDelete }) {
+function Table({ rows, appointments = [], onOpen, onEdit, onArchive, onDelete, canEdit, canArchive, canDelete }) {
+  const appointmentsByPme = new Map()
+  for (const appointment of appointments) {
+    if (!['PLANIFIEE', 'REPORTEE'].includes(appointment.status)) continue
+    const pmeId = String(appointment.pmeId)
+    const pmeAppointments = appointmentsByPme.get(pmeId) || []
+    pmeAppointments.push(appointment)
+    appointmentsByPme.set(pmeId, pmeAppointments)
+  }
   return <div className="tw"><table className="pme-table"><thead><tr>
     <th>N° PME</th><th>Entreprise</th><th>Catégorie</th><th>Statut du dossier</th><th>Autorisation REGEDEK</th><th>Décision réglementaire</th><th>Échéance REGEDEK historique</th><th>Statut ministériel</th><th>Expiration ministérielle</th><th>Téléphone</th><th>Actions</th>
   </tr></thead><tbody>
     {rows.map(r => <tr key={r.id} className={`cl${isAuthorizationExpired(r.authorizationStatus, r.authorizationExpiryDate) ? ' pme-expired-row' : ''}`} onClick={() => onOpen(r)}>
       <td data-label="N° PME"><b>{r.numero}</b></td>
-      <td data-label="Entreprise"><b>{r.nom}</b>{r.archivedAt && <small className="pme-archive-badge">Archivée le {fmt(r.archivedAt)}</small>}</td>
+      <td data-label="Entreprise"><b>{r.nom}</b>{r.archivedAt && <small className="pme-archive-badge">Archivée le {fmt(r.archivedAt)}</small>}
+        {(appointmentsByPme.get(String(r.id)) || []).map(appointment => (
+          <div className="pme-planned-inspection" key={appointment.id}>
+            <strong>{appointment.status === 'REPORTEE' ? 'Inspection reportée' : 'Inspection planifiée'}</strong>
+            <span>{new Date(appointment.scheduledAt).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</span>
+            <span>{appointment.location || 'Lieu non renseigné'} · {appointment.inspectorName || 'Inspecteur non renseigné'}</span>
+          </div>
+        ))}
+      </td>
       <td data-label="Catégorie">{r.type || '—'}</td>
       <td data-label="Statut du dossier"><Tag s={dossierTag(r.dossierStatus)} /></td>
       <td data-label="N° autorisation REGEDEK">{r.authorizationReference || r.numAut || '—'}</td>
