@@ -1646,3 +1646,125 @@ h2 {
   .certificate-page { width: 100%; min-height: 0; padding: 18mm; border: 0; box-shadow: none; }
   .certificate-actions { display: none !important; }
 }
+
+.authorization-progress,
+.authorization-workflow {
+  display: grid;
+  gap: 14px;
+  margin: 18px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.authorization-progress-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.authorization-progress-heading h3,
+.authorization-workflow h3 {
+  margin: 0;
+  color: var(--navy-900);
+  font-size: 15px;
+}
+
+.authorization-progress-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.authorization-progress-steps li {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.authorization-progress-marker {
+  display: grid;
+  width: 25px;
+  height: 25px;
+  flex: 0 0 25px;
+  place-items: center;
+  border-radius: 50%;
+  color: #536579;
+  background: #e8edf2;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.authorization-progress-steps li > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.authorization-progress-steps strong {
+  color: var(--navy-900);
+  font-size: 12px;
+}
+
+.authorization-progress-steps small {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.authorization-progress-steps .is-current {
+  border-color: var(--blue-700);
+  background: var(--blue-050);
+}
+
+.authorization-progress-steps .is-current .authorization-progress-marker {
+  color: #fff;
+  background: var(--blue-700);
+}
+
+.authorization-progress-steps .is-complete .authorization-progress-marker {
+  color: #fff;
+  background: #23734b;
+}
+
+.authorization-workflow > label,
+.inspection-authorization-transition > label {
+  display: grid;
+  gap: 6px;
+}
+
+.inspection-authorization-transition {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.authorization-special-state {
+  margin: 0;
+  color: #73520b;
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .authorization-progress-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .authorization-progress-steps {
+    grid-template-columns: 1fr;
+  }
+}

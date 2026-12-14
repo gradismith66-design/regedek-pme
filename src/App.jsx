@@ -17,6 +17,7 @@ import {
   releaseQuarantinedOfflineOperations,
 } from './offlineStore.js'
 import { syncPendingOfflineOperations } from './offlineSync.js'
+import { fetchPmeIdsByAuthorizationStatus } from './authorizationQuery.js'
 import {
   DOSSIER_DASHBOARD_CATEGORIES,
   getDossierDashboardCounts,
@@ -235,6 +236,7 @@ const toPme = (p) => ({
   authorizationAgentId: p.authorization_agent_id, authorizationUpdatedAt: p.authorization_updated_at,
   dossierUpdatedAt: p.dossier_updated_at, dossierUpdatedBy: p.dossier_updated_by,
   authoritySignerName: p.authority_signer_name || '', authoritySignerTitle: p.authority_signer_title || '',
+  authorizationSubmittedToDgAt: p.authorization_submitted_to_dg_at || '',
   verificationToken: p.authorization_verification_token, archivedAt: p.archived_at,
 })
 const toDocument = d => ({ id: d.id, pmeId: d.pme_id, name: d.document_name, required: d.is_required, status: d.status, path: d.storage_path, filename: d.original_filename, mime: d.mime_type, size: d.file_size, observations: d.observations, rejectionReason: d.rejection_reason, createdAt: d.created_at, updatedAt: d.updated_at })
@@ -494,6 +496,11 @@ export default function App() {
   const [fDossierStatus, setFDossierStatus] = useState('')
   const [fDashboardDossierCategory, setFDashboardDossierCategory] = useState('')
   const [fAuthorizationStatus, setFAuthorizationStatus] = useState('')
+  const [authorizationQueryStatus, setAuthorizationQueryStatus] = useState('')
+  const [authorizationFilterIds, setAuthorizationFilterIds] = useState([])
+  const [authorizationFilterCount, setAuthorizationFilterCount] = useState(0)
+  const [authorizationFilterLoading, setAuthorizationFilterLoading] = useState(false)
+  const authorizationQueryRequest = useRef(0)
   const [fInspectorArchiveState, setFInspectorArchiveState] = useState('all')
   const [fYear, setFYear] = useState('')
   const [fTransaction, setFTransaction] = useState('')
@@ -717,6 +724,7 @@ export default function App() {
           inspectionRows,
           appointmentRows,
           appointmentHistoryRows,
+          authorizationRows,
           physicalDocumentRows,
           physicalDocumentHistoryRows,
           attachmentRows,
@@ -727,6 +735,7 @@ export default function App() {
           fetchAll('pme_inspection_reports', 'inspection_date', false),
           fetchAll('pme_inspection_appointments', 'scheduled_at', false),
           fetchAll('pme_inspection_appointment_history', 'created_at', false),
+          fetchAll('pme_authorization_history', 'created_at', false),
           fetchAll('pme_physical_inspection_documents', 'created_at', false),
           fetchAll('pme_physical_inspection_document_history', 'created_at', false),
           fetchAll('pme_inspection_attachments', 'uploaded_at', false),
@@ -740,6 +749,7 @@ export default function App() {
         setInspections(inspectionRows.map(toInspection))
         setInspectionAppointments(appointmentRows.map(toAppointment))
         setInspectionAppointmentHistory(appointmentHistoryRows)
+        setAuthorizationHistory(authorizationRows.map(toHistory))
         setPhysicalInspectionDocuments(physicalDocumentRows.map(toPhysicalInspectionDocument))
         setInspectionDocumentHistory(physicalDocumentHistoryRows)
         setInspectionAttachments(attachmentRows.map(toInspectionAttachment))
@@ -918,6 +928,45 @@ export default function App() {
     && hasPermission('purchase.read')
     && (role === 'agent' || canManageStaff)
   const reportError = (error) => setNotice(`Opération impossible : ${error.message}`)
+  const resetAuthorizationFilter = () => {
+    authorizationQueryRequest.current += 1
+    setFAuthorizationStatus('')
+    setAuthorizationQueryStatus('')
+    setAuthorizationFilterIds([])
+    setAuthorizationFilterCount(0)
+    setAuthorizationFilterLoading(false)
+  }
+  const loadAuthorizationStatusFilter = async status => {
+    const requestId = ++authorizationQueryRequest.current
+    setAuthorizationQueryStatus(status)
+    setAuthorizationFilterIds([])
+    setAuthorizationFilterCount(0)
+    setAuthorizationFilterLoading(true)
+    try {
+      const result = await fetchPmeIdsByAuthorizationStatus(supabase, status, todayKinshasa())
+      if (requestId !== authorizationQueryRequest.current) return false
+      setAuthorizationFilterIds(result.ids)
+      setAuthorizationFilterCount(result.count)
+      return true
+    } catch (error) {
+      if (requestId === authorizationQueryRequest.current) {
+        setAuthorizationFilterIds([])
+        setAuthorizationFilterCount(0)
+        reportError(error)
+      }
+      return false
+    } finally {
+      if (requestId === authorizationQueryRequest.current) setAuthorizationFilterLoading(false)
+    }
+  }
+  const selectAuthorizationStatus = status => {
+    if (!status) {
+      resetAuthorizationFilter()
+      return
+    }
+    setFAuthorizationStatus(status)
+    void loadAuthorizationStatusFilter(status)
+  }
 
   useEffect(() => {
     if (!canManageAssignedAppointments || tab !== 'inspections') return
@@ -1315,7 +1364,11 @@ export default function App() {
     (!fStatAut || r.sAut.label === fStatAut) &&
     (!fStatMin || r.sAgr.label === fStatMin) &&
     (!fDossierStatus || r.dossierStatus === fDossierStatus) &&
-    matchesAdministrativeAuthorizationStatus(r, fAuthorizationStatus, todayKinshasa()) &&
+    (!fAuthorizationStatus || (
+      authorizationQueryStatus === fAuthorizationStatus
+      && authorizationFilterIds.includes(r.id)
+      && matchesAdministrativeAuthorizationStatus(r, fAuthorizationStatus, todayKinshasa())
+    )) &&
     (!fYear || r.year === fYear) &&
     (!fTransaction || r.transaction === fTransaction) &&
     (!fRenewal || (fRenewal === 'oui' ? r.transaction === 'Renouvellement' : r.transaction !== 'Renouvellement')) &&
@@ -1344,16 +1397,52 @@ export default function App() {
   }
   const saveAuthorization = async (id, patch) => {
     const { data, error } = await supabase.from('pmes').update({
-      authorization_status: patch.status, authorization_reference: patch.reference,
+      authorization_reference: patch.reference,
       authorization_issue_date: patch.issueDate || null, authorization_expiry_date: patch.expiryDate || null,
       authorization_observations: patch.observations, non_compliance_reason: patch.nonComplianceReason,
-      authorization_change_reason: patch.reason, authority_signer_name: patch.signerName,
+      authority_signer_name: patch.signerName,
       authority_signer_title: patch.signerTitle,
     }).eq('id', id).select().single()
     if (error) { reportError(error); return false }
     setPmes(current => current.map(p => p.id === id ? toPme(data) : p))
     const history = await fetchAll('pme_authorization_history', 'created_at', false)
     setAuthorizationHistory(history.map(toHistory)); setNotice('Décision d’autorisation enregistrée.'); return true
+  }
+  const transitionAuthorization = async (id, status, reason, details = {}) => {
+    if (!permissionsVerified || !networkAvailable) {
+      reportError(new Error('Une connexion vérifiée est requise pour faire progresser le circuit réglementaire.'))
+      return false
+    }
+    const { data, error } = await supabase.rpc('transition_pme_authorization', {
+      p_pme_id: id,
+      p_new_status: status,
+      p_reason: normalize(reason),
+      p_authorization_reference: details.reference || null,
+      p_issue_date: details.issueDate || null,
+      p_expiry_date: details.expiryDate || null,
+      p_signer_name: details.signerName || null,
+      p_signer_title: details.signerTitle || null,
+      p_observations: details.observations || null,
+      p_non_compliance_reason: details.nonComplianceReason || null,
+    })
+    if (error) { reportError(error); return false }
+    const savedRow = Array.isArray(data) ? data[0] : data
+    if (!savedRow) {
+      reportError(new Error('Supabase n’a retourné aucune PME après la transition.'))
+      return false
+    }
+    const savedPme = toPme(savedRow)
+    setPmes(current => current.map(pme => pme.id === savedPme.id ? savedPme : pme))
+    let historyWarning = ''
+    try {
+      const history = await fetchAll('pme_authorization_history', 'created_at', false)
+      setAuthorizationHistory(history.map(toHistory))
+    } catch (historyError) {
+      historyWarning = `Transition enregistrée, mais l’historique n’a pas pu être rechargé : ${historyError.message}`
+    }
+    if (fAuthorizationStatus) void loadAuthorizationStatusFilter(fAuthorizationStatus)
+    setNotice(historyWarning || `Statut réglementaire mis à jour : ${AUTH_LABELS[status] || status}.`)
+    return true
   }
   const refreshDossierHistory = async () => {
     try {
@@ -1992,6 +2081,7 @@ export default function App() {
     appointments={inspectionAppointments}
     reports={inspections}
     pmes={pmes}
+    authorizationHistory={authorizationHistory}
     history={inspectionAppointmentHistory}
     attachments={inspectionAttachments}
     attachmentHistory={inspectionAttachmentHistory}
@@ -2008,6 +2098,7 @@ export default function App() {
     notice={notice}
     onSignOut={signOut}
     onSaveReport={saveInspection}
+    onTransitionAuthorization={transitionAuthorization}
     onTransitionAppointment={transitionInspectionAppointment}
     onUpload={uploadInspectionAttachments}
     onOpen={openInspectionAttachment}
@@ -2189,7 +2280,7 @@ export default function App() {
   const go = (stat, field = 'fStatAut') => {
     setFStatAut(field === 'fStatAut' ? stat : '')
     setFStatMin(field === 'fStatMin' ? stat : '')
-    setFDossierStatus(''); setFDashboardDossierCategory(''); setFAuthorizationStatus('')
+    setFDossierStatus(''); setFDashboardDossierCategory(''); resetAuthorizationFilter()
     setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false)
     setTab('pme')
   }
@@ -2198,9 +2289,25 @@ export default function App() {
     go('')
     setFIncomplete(true)
   }
-  const goDossier = status => { setFDossierStatus(status); setFDashboardDossierCategory(''); setFAuthorizationStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
-  const goDossierCategory = category => { setFDashboardDossierCategory(category); setFDossierStatus(''); setFAuthorizationStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
-  const goAuthorization = status => { setFAuthorizationStatus(status); setFDossierStatus(''); setFDashboardDossierCategory(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
+  const goDossier = status => { setFDossierStatus(status); setFDashboardDossierCategory(''); resetAuthorizationFilter(); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
+  const goDossierCategory = category => { setFDashboardDossierCategory(category); setFDossierStatus(''); resetAuthorizationFilter(); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
+  const goAuthorization = status => {
+    setFDossierStatus('')
+    setFDashboardDossierCategory('')
+    setFStatAut('')
+    setFStatMin('')
+    setQ('')
+    setFType('')
+    setFCommune('')
+    setFRegisteredFrom('')
+    setFRegisteredTo('')
+    setFYear('')
+    setFTransaction('')
+    setFRenewal('')
+    setFIncomplete(false)
+    setTab('pme')
+    selectAuthorizationStatus(status)
+  }
 
   const dossierDashboardCards = [
     { label: 'PME suivies', value: rows.length, onClick: () => goDossier('') },
@@ -2318,7 +2425,7 @@ export default function App() {
         {(inspectionOnlyRole
           ? [['inspections', 'Inspections PME']]
           : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
-          <button key={k} className={activeTab === k ? 'on' : ''} onClick={() => { setTab(k); if (k === 'activity') setUnreadActivityCount(0); if (k !== 'pme') { setFStatAut(''); setFStatMin('') } }}>
+          <button key={k} className={activeTab === k ? 'on' : ''} onClick={() => { setTab(k); if (k === 'activity') setUnreadActivityCount(0); if (k !== 'pme') { setFStatAut(''); setFStatMin(''); resetAuthorizationFilter() } }}>
             {l}{k === 'activity' && unreadActivityCount > 0 && <span className="activity-count">{unreadActivityCount}</span>}
           </button>)}
       </nav>
@@ -2473,6 +2580,13 @@ export default function App() {
           <span>Filtre du tableau de bord : <strong>{DOSSIER_DASHBOARD_CATEGORIES[fDashboardDossierCategory]}</strong></span>
           <button className="btn sec" onClick={() => setFDashboardDossierCategory('')}>Effacer le filtre</button>
         </div>}
+        {fAuthorizationStatus && <div className="dashboard-filter-notice" role="status">
+          <span>
+            Résultats Supabase — <strong>{AUTH_LABELS[fAuthorizationStatus]}</strong>:
+            {' '}{authorizationFilterLoading ? 'chargement…' : `${authorizationFilterCount.toLocaleString('fr-FR')} PME`}
+          </span>
+          <button className="btn sec" onClick={() => selectAuthorizationStatus('')}>Voir toutes les PME</button>
+        </div>}
         <div className="bar filters">
           <input placeholder="Recherche par N° PME, entreprise, autorisation ou téléphone" value={q} onChange={e => setQ(e.target.value)} />
           {role === 'inspecteur' && <select aria-label="Filtrer les PME archivées" value={fInspectorArchiveState} onChange={e => setFInspectorArchiveState(e.target.value)}>
@@ -2498,7 +2612,7 @@ export default function App() {
             <option value="">Statut du dossier PME</option>
             {DOSSIER_STATUSES.map(s => <option key={s} value={s}>{DOSSIER_LABELS[s]}</option>)}
           </select>
-          <select aria-label="Statut de l'autorisation administrative" value={fAuthorizationStatus} onChange={e => setFAuthorizationStatus(e.target.value)}>
+          <select aria-label="Statut de l'autorisation administrative" value={fAuthorizationStatus} onChange={e => selectAuthorizationStatus(e.target.value)}>
             <option value="">Statut de l’autorisation administrative</option>
             {AUTH_STATUSES.map(s => <option key={s} value={s}>{AUTH_LABELS[s]}</option>)}
           </select>
@@ -2556,6 +2670,7 @@ export default function App() {
         canRemoveAttachments={canRemoveInspectionAttachments}
         currentUserId={session.user.id}
         currentUserName={session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email || ''}
+        onTransitionAuthorization={transitionAuthorization}
         onSave={saveInspectionAppointment}
         onSaveReport={saveInspection}
         onTransitionAppointment={transitionInspectionAppointment}
@@ -2700,10 +2815,22 @@ export default function App() {
         <p><strong>Référence :</strong> {r.authorizationReference || '—'} · <strong>Délivrée le :</strong> {fmt(r.authorizationIssueDate)} · <strong>Expire le :</strong> {fmt(r.authorizationExpiryDate)}<br />
           <strong>Agent responsable :</strong> {r.authorizationAgentId || 'Non renseigné'} · <strong>Dernière mise à jour :</strong> {r.authorizationUpdatedAt ? new Date(r.authorizationUpdatedAt).toLocaleString('fr-FR') : '—'}<br />
           <strong>Signataire :</strong> {r.authoritySignerName || '—'} · {r.authoritySignerTitle || '—'}<br />
+          <strong>Transmise à la DG :</strong> {r.authorizationSubmittedToDgAt ? new Date(r.authorizationSubmittedToDgAt).toLocaleString('fr-FR') : '—'}<br />
           <strong>Observations :</strong> {r.authorizationObservations || '—'}{r.nonComplianceReason && <><br /><strong>Motif de non-conformité :</strong> {r.nonComplianceReason}</>}
         </p>
         {r.authorizationStatus === 'AUTORISE' && <button className="btn certificate-button" disabled={authTag(r.authorizationStatus, r.authorizationExpiryDate).label !== 'Autorisé' || !r.authorizationReference || !r.authorizationIssueDate || !r.authoritySignerName || !r.authoritySignerTitle} onClick={() => openCertificate(r)}>Attestation d'autorisation · imprimer / PDF</button>}
-        {canManageAuthorization && <AuthorizationEditor pme={r} onSave={patch => saveAuthorization(r.id, patch)} />}
+        <AuthorizationProgress pme={r} history={authorizationEvents} />
+        <AuthorizationWorkflow
+          pme={r}
+          documents={pmeDocs}
+          reports={pmeInspections}
+          appointments={pmeAppointments}
+          canManageAuthorization={canManageAuthorization}
+          canTransitionInspection={canManageAuthorization || (role === 'inspecteur' && canCreateInspection)}
+          canFinalizeAuthorization={role === 'admin' && canManageStaff}
+          onTransition={transitionAuthorization}
+        />
+        {canManageAuthorization && (canManageStaff || !['AUTORISE', 'EXPIRE'].includes(r.authorizationStatus)) && <AuthorizationEditor key={r.id} pme={r} onSave={patch => saveAuthorization(r.id, patch)} />}
         <h2 className="subhead">Suivi administratif du dossier</h2>
         <p>{docStats.asked} documents demandés · {docStats.received} reçus · {docStats.approved} validés · {docStats.pending} en attente de vérification · {docStats.missing} manquants ou rejetés<br />
           <strong>Observations :</strong> {r.dossierObservations || '—'} · <strong>Mis à jour :</strong> {r.dossierUpdatedAt ? new Date(r.dossierUpdatedAt).toLocaleString('fr-FR') : '—'} · <strong>Agent :</strong> {r.dossierUpdatedBy || '—'}</p>
@@ -2736,7 +2863,7 @@ export default function App() {
         <h2 className="subhead">Historique du dossier et des documents</h2>
         {dossierEvents.length ? <ul className="history-list">{dossierEvents.map(h => <li key={h.id}><strong>{h.event_type}</strong> · {h.old_status || '—'} → {h.new_status || '—'} · {new Date(h.created_at).toLocaleString('fr-FR')} · utilisateur {h.actor_id || 'système'}{h.observations ? ` · ${h.observations}` : ''}</li>)}</ul> : <p>Aucun événement documentaire enregistré.</p>}
         <h2 className="subhead">Historique des décisions d'autorisation</h2>
-        {authorizationEvents.length ? <ul className="history-list">{authorizationEvents.map(h => <li key={h.id}><strong>{AUTH_LABELS[h.old_status] || '—'} → {AUTH_LABELS[h.new_status] || h.new_status}</strong> · {new Date(h.created_at).toLocaleString('fr-FR')} · utilisateur {h.actor_id || 'système'} · {h.reason || '—'} · référence {h.authorization_reference || '—'}</li>)}</ul> : <p>Aucune décision enregistrée.</p>}
+        {authorizationEvents.length ? <ul className="history-list">{authorizationEvents.map(h => <li key={h.id}><strong>{AUTH_LABELS[h.old_status] || '—'} → {AUTH_LABELS[h.new_status] || h.new_status}</strong> · {h.action || 'Transition'} · {new Date(h.created_at).toLocaleString('fr-FR')} · utilisateur {h.actor_id || 'système'} · {h.reason || '—'} · référence {h.authorization_reference || '—'}{h.inspection_report_id ? ` · rapport d’inspection ${h.inspection_report_id}` : ''}</li>)}</ul> : <p>Aucune décision enregistrée.</p>}
         <h2 className="subhead">Rapports d'inspection</h2>
         {canCreateInspection && (role === 'inspecteur' || r.authorizationStatus === 'EN_ATTENTE_INSPECTION') && <InspectionForm onSave={report => saveInspection(r.id, report)} />}
         {pmeInspections.length ? <ul className="history-list">{pmeInspections.map(report => <li key={report.id}>
@@ -2867,10 +2994,10 @@ function AccessDenied({ notice, onSignOut }) {
 }
 
 function InspectorWorkspace({
-  tab, setTab, session, stats, appointments, reports, pmes, history, attachments,
+  tab, setTab, session, stats, appointments, reports, pmes, history, authorizationHistory, attachments,
   attachmentHistory, canCreateInspection, canManageAssignedAppointments, canValidateInspectionSchedules, canRejectInspectionSchedules, canRescheduleInspectionSchedules, canScheduleInspections, canExportInspections,
   onExportInspections, canManageAttachments, canRemoveAttachments,
-  notice, onSignOut, onSaveReport, onTransitionAppointment, onUpload, onOpen, onDownload, onPreview, onRemove,
+  notice, onSignOut, onSaveReport, onTransitionAuthorization, onTransitionAppointment, onUpload, onOpen, onDownload, onPreview, onRemove,
 }) {
   const [pmeSearch, setPmeSearch] = useState('')
   const [selectedPmeId, setSelectedPmeId] = useState(null)
@@ -2951,6 +3078,10 @@ function InspectorWorkspace({
                 <div><dt>Quartiers</dt><dd>{selectedPme.quartiers || '—'}</dd></div>
                 <div><dt>Statut juridique</dt><dd>{selectedPme.statutJuridique || '—'}</dd></div>
               </dl>
+              <AuthorizationProgress
+                pme={selectedPme}
+                history={authorizationHistory.filter(event => event.pme_id === selectedPme.id)}
+              />
             </> : <p>Sélectionnez une PME pour consulter sa fiche.</p>}
           </section>
         </div>
@@ -2975,6 +3106,7 @@ function InspectorWorkspace({
         canRemoveAttachments={canRemoveAttachments}
         onSave={() => false}
         onSaveReport={onSaveReport}
+        onTransitionAuthorization={onTransitionAuthorization}
         onTransitionAppointment={onTransitionAppointment}
         onUpload={onUpload}
         onOpen={onOpen}
@@ -3079,6 +3211,209 @@ function ArchivedPmeTable({ rows, onRestore, onDelete, canDelete }) {
   </section>
 }
 
+function AuthorizationProgress({ pme, history = [] }) {
+  const steps = [
+    { status: 'EN_ETUDE_ADMINISTRATIVE', label: 'Étude administrative' },
+    { status: 'EN_ATTENTE_INSPECTION', label: 'Inspection' },
+    { status: 'EN_ATTENTE_SIGNATURE', label: 'Signature / DG' },
+    { status: 'AUTORISE', label: 'Autorisation' },
+  ]
+  const specialStatus = ['NON_CONFORME', 'EXPIRE'].includes(pme.authorizationStatus)
+  const currentIndex = steps.findIndex(step => step.status === pme.authorizationStatus)
+  const eventsByStatus = new Map()
+  for (const event of [...history].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) {
+    if (event.new_status) eventsByStatus.set(event.new_status, event)
+  }
+  const reached = index => eventsByStatus.has(steps[index].status)
+    || pme.authorizationStatus === 'AUTORISE'
+    || pme.authorizationStatus === 'EXPIRE'
+    || (!specialStatus && index < currentIndex)
+
+  return <section className="authorization-progress" aria-label="Parcours réglementaire de la PME">
+    <div className="authorization-progress-heading">
+      <h3>Parcours réglementaire</h3>
+      <Tag s={authTag(pme.authorizationStatus, pme.authorizationExpiryDate)} />
+    </div>
+    <ol className="authorization-progress-steps">
+      {steps.map((step, index) => {
+        const event = eventsByStatus.get(step.status)
+        const active = !specialStatus && currentIndex === index
+        return <li key={step.status} className={`${active ? 'is-current' : ''}${reached(index) ? ' is-complete' : ''}`}>
+          <span className="authorization-progress-marker">{reached(index) ? '✓' : index + 1}</span>
+          <div><strong>{step.label}</strong>
+            <small>{event
+              ? `${new Date(event.created_at).toLocaleString('fr-FR')} · ${event.actor_id || 'Système'}`
+              : active ? 'Étape actuelle' : 'À venir'}</small>
+          </div>
+        </li>
+      })}
+    </ol>
+    {pme.authorizationStatus === 'EN_ATTENTE_SIGNATURE' && <p className="metric-note">
+      Transmise à la DG : {pme.authorizationSubmittedToDgAt
+        ? new Date(pme.authorizationSubmittedToDgAt).toLocaleString('fr-FR')
+        : eventsByStatus.get('EN_ATTENTE_SIGNATURE')?.submitted_to_dg_at
+          ? new Date(eventsByStatus.get('EN_ATTENTE_SIGNATURE').submitted_to_dg_at).toLocaleString('fr-FR')
+          : eventsByStatus.get('EN_ATTENTE_SIGNATURE')?.created_at
+            ? new Date(eventsByStatus.get('EN_ATTENTE_SIGNATURE').created_at).toLocaleString('fr-FR')
+            : '—'}
+    </p>}
+    {specialStatus && <p className="authorization-special-state">
+      Situation particulière : {AUTH_LABELS[pme.authorizationStatus]}. Le parcours peut être repris après correction ou renouvellement, avec justification.
+    </p>}
+  </section>
+}
+
+function AuthorizationWorkflow({
+  pme, documents, reports, appointments, canManageAuthorization, canTransitionInspection,
+  canFinalizeAuthorization, onTransition,
+}) {
+  const [reason, setReason] = useState('')
+  const [reference, setReference] = useState(pme.authorizationReference || '')
+  const [issueDate, setIssueDate] = useState(pme.authorizationIssueDate || '')
+  const [expiryDate, setExpiryDate] = useState(pme.authorizationExpiryDate || '')
+  const [signerName, setSignerName] = useState(pme.authoritySignerName || '')
+  const [signerTitle, setSignerTitle] = useState(pme.authoritySignerTitle || '')
+  const [busy, setBusy] = useState(false)
+  const requiredDocuments = documents.filter(document => document.required)
+  const administrativeReady = ['DOSSIER_COMPLET', 'VALIDE_ADMINISTRATIVEMENT'].includes(pme.dossierStatus)
+    && requiredDocuments.every(document => document.status === 'VALIDE' && Boolean(document.path))
+  const completedAppointmentIds = new Set(appointments
+    .filter(item => item.status === 'EFFECTUEE')
+    .map(item => String(item.id)))
+  const latestReport = [...reports]
+    .filter(report => String(report.pmeId) === String(pme.id)
+      && completedAppointmentIds.has(String(report.appointmentId)))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || Number(b.id) - Number(a.id))[0]
+  const appointment = appointments.find(item => String(item.id) === String(latestReport?.appointmentId))
+  const validInspection = appointment?.status === 'EFFECTUEE'
+    && ['CONFORME', 'CONFORME_AVEC_OBSERVATIONS'].includes(latestReport?.result)
+    && Boolean(latestReport?.date && latestReport?.visitedAt && latestReport?.inspectorName?.trim() && latestReport?.observations?.trim())
+  const nonComplianceReady = appointment?.status === 'EFFECTUEE'
+    && latestReport?.result === 'NON_CONFORME'
+    && Boolean(latestReport?.date && latestReport?.visitedAt
+      && latestReport?.inspectorName?.trim()
+      && latestReport?.observations?.trim()
+      && latestReport?.nonConformities?.trim())
+
+  const submitTransition = async (targetStatus, details = {}) => {
+    if (!reason.trim()) {
+      alert('Le motif de cette transition est obligatoire.')
+      return
+    }
+    if (targetStatus === 'AUTORISE' && (
+      !reference.trim() || !issueDate || !expiryDate || expiryDate < issueDate
+      || !signerName.trim() || !signerTitle.trim()
+    )) {
+      alert('Renseigne la référence, des dates cohérentes et l’identité/fonction du signataire.')
+      return
+    }
+    const confirmation = targetStatus === 'AUTORISE'
+      ? 'Confirmer l’autorisation officielle de cette PME ?'
+      : `Confirmer le passage au statut « ${AUTH_LABELS[targetStatus]} » ?`
+    if (!window.confirm(confirmation)) return
+
+    setBusy(true)
+    try {
+      const saved = await onTransition(pme.id, targetStatus, reason.trim(), {
+        ...details,
+        reference: targetStatus === 'AUTORISE' ? reference.trim() : undefined,
+        issueDate: targetStatus === 'AUTORISE' ? issueDate : undefined,
+        expiryDate: targetStatus === 'AUTORISE' ? expiryDate : undefined,
+        signerName: targetStatus === 'AUTORISE' ? signerName.trim() : undefined,
+        signerTitle: targetStatus === 'AUTORISE' ? signerTitle.trim() : undefined,
+      })
+      if (saved) setReason('')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const available = canManageAuthorization || canTransitionInspection || canFinalizeAuthorization
+  if (!available) return null
+
+  return <section className="authorization-workflow">
+    <h3>Actions du circuit réglementaire</h3>
+    <label>Motif de la transition *
+      <textarea rows="2" value={reason} onChange={event => setReason(event.target.value)} />
+    </label>
+    {pme.authorizationStatus === 'EN_ETUDE_ADMINISTRATIVE' && canManageAuthorization && <>
+      {!administrativeReady && <p className="metric-note">Pour continuer, marque le dossier complet et valide toutes les pièces obligatoires.</p>}
+      <button className="btn" type="button" disabled={busy || !administrativeReady || !reason.trim()} onClick={() => submitTransition('EN_ATTENTE_INSPECTION')}>
+        Valider l'étude administrative et passer à l'inspection
+      </button>
+    </>}
+    {pme.authorizationStatus === 'EN_ATTENTE_INSPECTION' && canTransitionInspection && <>
+      {validInspection
+        ? <button className="btn" type="button" disabled={busy || !reason.trim()} onClick={() => submitTransition('EN_ATTENTE_SIGNATURE')}>
+          Inspection effectuée – Valider et passer à la signature
+        </button>
+        : <p className="metric-note">La signature attend un rendez-vous effectué et un compte rendu complet concluant.</p>}
+      {nonComplianceReady && <button className="btn red" type="button" disabled={busy || !reason.trim()} onClick={() => submitTransition('NON_CONFORME', { nonComplianceReason: latestReport.nonConformities.trim() })}>
+        Enregistrer les non-conformités de l'inspection
+      </button>}
+    </>}
+    {pme.authorizationStatus === 'EN_ATTENTE_SIGNATURE' && canFinalizeAuthorization && <>
+      <div className="grid">
+        <div><label>Référence officielle *</label><input value={reference} onChange={event => setReference(event.target.value)} /></div>
+        <div><label>Date d'autorisation *</label><input type="date" value={issueDate} onChange={event => setIssueDate(event.target.value)} /></div>
+        <div><label>Date d'expiration *</label><input type="date" value={expiryDate} onChange={event => setExpiryDate(event.target.value)} /></div>
+        <div><label>Nom du signataire DG *</label><input value={signerName} onChange={event => setSignerName(event.target.value)} /></div>
+        <div><label>Fonction du signataire *</label><input value={signerTitle} onChange={event => setSignerTitle(event.target.value)} /></div>
+      </div>
+      <button className="btn" type="button" disabled={busy || !reason.trim()} onClick={() => submitTransition('AUTORISE')}>
+        Valider la signature et autoriser la PME
+      </button>
+    </>}
+    {['NON_CONFORME', 'EXPIRE'].includes(pme.authorizationStatus) && canManageAuthorization && <button
+      className="btn sec"
+      type="button"
+      disabled={busy || !reason.trim()}
+      onClick={() => submitTransition('EN_ETUDE_ADMINISTRATIVE')}
+    >Reprendre le circuit après corrections / renouvellement</button>}
+  </section>
+}
+
+function InspectionPromotionAction({ pme, appointment, report, canTransition, onTransition }) {
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  if (!canTransition || pme?.authorizationStatus !== 'EN_ATTENTE_INSPECTION' || !report) return null
+
+  let targetStatus = ''
+  let label = ''
+  let nonComplianceReason = ''
+  if (appointment?.status === 'EFFECTUEE'
+      && ['CONFORME', 'CONFORME_AVEC_OBSERVATIONS'].includes(report.result)
+      && report.date && report.visitedAt && report.inspectorName?.trim() && report.observations?.trim()) {
+    targetStatus = 'EN_ATTENTE_SIGNATURE'
+    label = 'Inspection effectuée – Valider et passer à la signature'
+  } else if (appointment?.status === 'EFFECTUEE' && report.result === 'NON_CONFORME'
+      && report.date && report.visitedAt
+      && report.inspectorName?.trim() && report.observations?.trim() && report.nonConformities?.trim()) {
+    targetStatus = 'NON_CONFORME'
+    nonComplianceReason = report.nonConformities.trim()
+    label = "Enregistrer les non-conformités de l'inspection"
+  }
+  if (!targetStatus) return null
+
+  const submit = async () => {
+    if (!reason.trim() || !window.confirm(`Confirmer : ${label.toLocaleLowerCase('fr')} ?`)) return
+    setBusy(true)
+    try {
+      if (await onTransition(pme.id, targetStatus, reason.trim(), { nonComplianceReason })) setReason('')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <div className="inspection-authorization-transition">
+    <label>Motif de la transition réglementaire *
+      <textarea rows="2" value={reason} onChange={event => setReason(event.target.value)} />
+    </label>
+    <button className={targetStatus === 'NON_CONFORME' ? 'btn red' : 'btn'} type="button" disabled={busy || !reason.trim()} onClick={submit}>
+      {busy ? 'Validation…' : label}
+    </button>
+  </div>
+}
+
 function DossierEditor({ pme, onSave }) {
   const [status, setStatus] = useState(pme.dossierStatus || 'DOSSIER_NON_SOUMIS')
   const [observations, setObservations] = useState(pme.dossierObservations || '')
@@ -3095,39 +3430,36 @@ function DossierEditor({ pme, onSave }) {
 }
 
 function AuthorizationEditor({ pme, onSave }) {
-  const [status, setStatus] = useState(pme.authorizationStatus || 'EN_ETUDE_ADMINISTRATIVE')
   const [reference, setReference] = useState(pme.authorizationReference || '')
   const [issueDate, setIssueDate] = useState(pme.authorizationIssueDate || '')
   const [expiryDate, setExpiryDate] = useState(pme.authorizationExpiryDate || '')
   const [observations, setObservations] = useState(pme.authorizationObservations || '')
   const [nonComplianceReason, setNonComplianceReason] = useState(pme.nonComplianceReason || '')
-  const [reason, setReason] = useState('')
   const [signerName, setSignerName] = useState(pme.authoritySignerName || '')
   const [signerTitle, setSignerTitle] = useState(pme.authoritySignerTitle || '')
   const [busy, setBusy] = useState(false)
   const submit = async e => {
     e.preventDefault()
-    if (status === 'AUTORISE' && (!reference || !issueDate || !expiryDate || !signerName || !signerTitle)) return alert('Référence, dates, nom et fonction du signataire sont obligatoires pour une autorisation officielle.')
-    if (status === 'NON_CONFORME' && !nonComplianceReason.trim()) return alert('Le motif de non-conformité est obligatoire.')
-    if (status !== pme.authorizationStatus && !reason.trim()) return alert('Le motif du changement de statut est obligatoire.')
-    setBusy(true); const ok = await onSave({ status, reference, issueDate, expiryDate, observations, nonComplianceReason, reason, signerName, signerTitle }); if (ok) setReason(''); setBusy(false)
+    if (pme.authorizationStatus === 'NON_CONFORME' && !nonComplianceReason.trim()) return alert('Le motif de non-conformité est obligatoire.')
+    setBusy(true)
+    await onSave({ reference, issueDate, expiryDate, observations, nonComplianceReason, signerName, signerTitle })
+    setBusy(false)
   }
   return <form className="admin-editor authorization-editor" onSubmit={submit}>
-    <h3>Modifier le statut d'autorisation · utilisateurs habilités</h3>
+    <h3>Informations de l’autorisation · utilisateurs habilités</h3>
     <div className="grid">
-      <div className="full"><label>Statut réglementaire REGEDEK</label><select value={status} onChange={e => setStatus(e.target.value)}>{AUTH_STATUSES.map(s => <option key={s} value={s}>{AUTH_LABELS[s]}</option>)}</select></div>
-      {(status === 'AUTORISE' || reference || issueDate || expiryDate) && <>
+      <div className="full"><label>Statut réglementaire actuel</label><p><Tag s={authTag(pme.authorizationStatus, pme.authorizationExpiryDate)} /></p></div>
+      {(pme.authorizationStatus === 'AUTORISE' || reference || issueDate || expiryDate) && <>
         <div><label>Référence de l'autorisation</label><input value={reference} onChange={e => setReference(e.target.value)} /></div>
         <div><label>Date de délivrance</label><input type="date" value={issueDate} onChange={e => setIssueDate(e.target.value)} /></div>
         <div><label>Date d'expiration</label><input type="date" value={expiryDate} onChange={e => setExpiryDate(e.target.value)} /></div>
         <div><label>Nom de l'autorité signataire</label><input value={signerName} onChange={e => setSignerName(e.target.value)} /></div>
         <div><label>Fonction du signataire</label><input value={signerTitle} onChange={e => setSignerTitle(e.target.value)} /></div>
       </>}
-      {status === 'NON_CONFORME' && <div className="full"><label>Motif de non-conformité</label><textarea rows="2" value={nonComplianceReason} onChange={e => setNonComplianceReason(e.target.value)} required /></div>}
+      {pme.authorizationStatus === 'NON_CONFORME' && <div className="full"><label>Motif de non-conformité</label><textarea rows="2" value={nonComplianceReason} onChange={e => setNonComplianceReason(e.target.value)} required /></div>}
       <div className="full"><label>Observations</label><textarea rows="2" value={observations} onChange={e => setObservations(e.target.value)} /></div>
-      <div className="full"><label>Motif du changement de statut</label><textarea rows="2" value={reason} onChange={e => setReason(e.target.value)} required={status !== pme.authorizationStatus} /></div>
     </div>
-    <button className="btn" disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer la décision'}</button>
+    <button className="btn sec" disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer les informations'}</button>
   </form>
 }
 
@@ -3192,7 +3524,7 @@ function InspectionForm({ onSave, onBusyChange = () => {}, appointmentId = null 
   </form>
 }
 
-function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, canSchedule, canUpdate, canCreateInspection = false, canManageAssignedAppointments = false, canValidateInspectionSchedules = false, canRejectInspectionSchedules = false, canRescheduleInspectionSchedules = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', onSave, onSaveReport, onTransitionAppointment, onUpload, onOpen, onDownload, onPreview, onRemove }) {
+function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, canSchedule, canUpdate, canCreateInspection = false, canManageAssignedAppointments = false, canValidateInspectionSchedules = false, canRejectInspectionSchedules = false, canRescheduleInspectionSchedules = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', onSave, onSaveReport, onTransitionAuthorization, onTransitionAppointment, onUpload, onOpen, onDownload, onPreview, onRemove }) {
   const emptyForm = () => ({
     pmeId: '',
     scheduledAt: '',
@@ -3225,7 +3557,14 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
   const schedulablePmes = canManageAssignedAppointments
     ? pmes.filter(pme => pme.authorizationStatus === 'EN_ATTENTE_INSPECTION')
     : pmes
-  const reportByAppointment = new Map(reports.filter(report => report.appointmentId).map(report => [report.appointmentId, report]))
+  const appointmentById = new Map(appointments.map(item => [String(item.id), item]))
+  const orderedReports = [...reports].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || Number(a.id) - Number(b.id))
+  const reportByAppointment = new Map(orderedReports
+    .filter(report => report.appointmentId)
+    .map(report => [String(report.appointmentId), report]))
+  const latestCompletedReportByPme = new Map(orderedReports
+    .filter(report => appointmentById.get(String(report.appointmentId))?.status === 'EFFECTUEE')
+    .map(report => [String(report.pmeId), report]))
   const startEdit = appointment => setForm({
     id: appointment.id,
     pmeId: String(appointment.pmeId),
@@ -3382,7 +3721,8 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
     {planningView === 'LISTE' && (visibleAppointments.length ? <div className="inspection-card-list">
       {visibleAppointments.map(appointment => {
         const pme = pmeById.get(String(appointment.pmeId))
-        const report = reportByAppointment.get(appointment.id)
+        const report = reportByAppointment.get(String(appointment.id))
+        const latestReportForPme = latestCompletedReportByPme.get(String(appointment.pmeId))
         const resultLabels = { CONFORME: 'Conforme', CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Inspection à reprogrammer' }
         return <article className="inspection-card" key={appointment.id}>
           <div className="inspection-card-heading">
@@ -3415,6 +3755,15 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
               onDownload={onDownload}
               onPreview={onPreview}
               onRemove={onRemove}
+            />
+            <InspectionPromotionAction
+              pme={pme}
+              appointment={appointment}
+              report={report}
+              canTransition={canCreateInspection
+                && (canManageAssignedAppointments || canUpdate)
+                && latestReportForPme?.id === report.id}
+              onTransition={onTransitionAuthorization}
             />
           </section>}
           {appointment.status === 'VALIDEE' && <>
