@@ -1,35 +1,65 @@
 import { describe, expect, it } from 'vitest'
-import { getDossierDashboardCounts, matchesDossierDashboardCategory } from './dashboard.logic.js'
+import {
+  getDossierDashboardCounts,
+  getRegulatoryDashboardCounts,
+  matchesDossierDashboardCategory,
+  REGULATORY_DASHBOARD_CATEGORIES,
+} from './dashboard.logic.js'
 
 const pme = (id, dossierStatus, fields = {}) => ({ id, dossierStatus, ...fields })
 const document = (pmeId, status, required = true) => ({ pmeId, status, required })
 
-describe('indicateurs du suivi des dossiers', () => {
-  it('compte chaque PME reçue une seule fois et garde les catégories dans le suivi', () => {
-    const pmes = [
-      pme(1, 'DOSSIER_NON_SOUMIS'),
-      pme(2, 'DOSSIER_RECU'),
-      pme(3, 'DOSSIER_INCOMPLET'),
-      pme(4, 'DOSSIER_COMPLET'),
-      pme(5, 'VALIDE_ADMINISTRATIVEMENT'),
-      pme(6, 'EN_COURS_DE_VERIFICATION'),
-      pme(7, 'DOCUMENTS_MANQUANTS'),
+describe('indicateurs du tableau de bord', () => {
+  it('compte les six statuts réglementaires, en tenant compte des autorisations expirées', () => {
+    const records = [
+      pme(1, 'DOSSIER_COMPLET', { authorizationStatus: 'EXPIRE' }),
+      pme(2, 'DOSSIER_COMPLET', { authorizationStatus: 'EN_ETUDE_ADMINISTRATIVE' }),
+      pme(3, 'DOSSIER_COMPLET', { authorizationStatus: 'EN_ATTENTE_INSPECTION' }),
+      pme(4, 'DOSSIER_COMPLET', { authorizationStatus: 'EN_ATTENTE_SIGNATURE' }),
+      pme(5, 'DOSSIER_COMPLET', { authorizationStatus: 'AUTORISE', authorizationExpiryDate: '2027-01-01' }),
+      pme(6, 'DOSSIER_COMPLET', { authorizationStatus: 'NON_CONFORME' }),
+      pme(7, 'DOSSIER_COMPLET', { authorizationStatus: 'AUTORISE', authorizationExpiryDate: '2026-01-01' }),
     ]
 
-    expect(getDossierDashboardCounts(pmes, [])).toEqual({
-      received: 6,
-      incomplete: 2,
-      missing: 2,
-      complete: 2,
+    expect(REGULATORY_DASHBOARD_CATEGORIES.map(category => category.label)).toEqual([
+      'PME expirées',
+      'PME en étude administrative',
+      "PME en attente d'inspection",
+      'PME en attente de signature',
+      'PME autorisées',
+      'PME non conformes',
+    ])
+    expect(getRegulatoryDashboardCounts(records, '2026-12-14')).toEqual({
+      EXPIRE: 2,
+      EN_ETUDE_ADMINISTRATIVE: 1,
+      EN_ATTENTE_INSPECTION: 1,
+      EN_ATTENTE_SIGNATURE: 1,
+      AUTORISE: 1,
+      NON_CONFORME: 1,
     })
   })
 
-  it('identifie les pièces requises manquantes sans compter plusieurs fois la même PME', () => {
-    const pmes = [
+  it('calcule les dossiers complets comme reçus moins incomplets (88 reçus, 81 incomplets, 7 complets)', () => {
+    const records = [
+      ...Array.from({ length: 81 }, (_, index) => pme(index + 1, 'DOSSIER_INCOMPLET')),
+      ...Array.from({ length: 7 }, (_, index) => pme(index + 82, 'DOSSIER_COMPLET')),
+      pme(89, 'DOSSIER_NON_SOUMIS'),
+    ]
+
+    expect(getDossierDashboardCounts(records, [])).toEqual({
+      received: 88,
+      incomplete: 81,
+      complete: 7,
+    })
+  })
+
+  it('compte une PME reçue une seule fois et classe pièces manquantes, rejetées ou en vérification comme incompletes', () => {
+    const records = [
       pme(1, 'DOSSIER_RECU'),
       pme(2, 'DOSSIER_COMPLET'),
-      pme(3, 'DOSSIER_COMPLET'),
+      pme(3, 'DOSSIER_COMPLET', { isIncomplete: true }),
       pme(4, 'DOSSIER_COMPLET'),
+      pme(5, 'DOSSIER_NON_SOUMIS'),
     ]
     const documents = [
       document(1, 'MANQUANT'),
@@ -37,28 +67,35 @@ describe('indicateurs du suivi des dossiers', () => {
       document(2, 'VALIDE'),
       document(2, 'EN_ATTENTE_DE_VERIFICATION'),
       document(3, 'MANQUANT', false),
-      document(4, 'MANQUANT'),
+      document(4, 'VALIDE'),
     ]
 
-    expect(getDossierDashboardCounts(pmes, documents)).toEqual({
+    expect(getDossierDashboardCounts(records, documents)).toEqual({
       received: 4,
-      incomplete: 2,
-      missing: 2,
+      incomplete: 3,
       complete: 1,
     })
-    expect(matchesDossierDashboardCategory(pmes[1], documents, 'complete')).toBe(false)
-    expect(matchesDossierDashboardCategory(pmes[3], documents, 'incomplete')).toBe(true)
-    expect(matchesDossierDashboardCategory(pmes[3], documents, 'complete')).toBe(false)
+    expect(matchesDossierDashboardCategory(records[0], documents, 'incomplete')).toBe(true)
+    expect(matchesDossierDashboardCategory(records[1], documents, 'complete')).toBe(false)
+    expect(matchesDossierDashboardCategory(records[2], documents, 'complete')).toBe(false)
+    expect(matchesDossierDashboardCategory(records[3], documents, 'complete')).toBe(true)
+    expect(matchesDossierDashboardCategory(records[4], documents, 'received')).toBe(false)
   })
 
-  it('exclut les dossiers non soumis des dossiers reçus et inclut les pièces rejetées parmi les manquants', () => {
-    const notSubmitted = pme(1, 'DOSSIER_NON_SOUMIS')
-    const submitted = pme(2, 'DOSSIER_RECU')
-    const documents = [document(2, 'REJETE')]
+  it('reflète automatiquement une correction documentaire et ne fournit pas de catégorie manquants', () => {
+    const submitted = pme(1, 'DOSSIER_RECU')
+    const receivedDocument = document(1, 'EN_ATTENTE_DE_VERIFICATION')
 
-    expect(matchesDossierDashboardCategory(notSubmitted, documents, 'received')).toBe(false)
-    expect(matchesDossierDashboardCategory(notSubmitted, documents, 'missing')).toBe(true)
-    expect(matchesDossierDashboardCategory(submitted, documents, 'incomplete')).toBe(true)
-    expect(matchesDossierDashboardCategory(submitted, documents, 'missing')).toBe(true)
+    expect(getDossierDashboardCounts([submitted], [receivedDocument])).toEqual({
+      received: 1,
+      incomplete: 1,
+      complete: 0,
+    })
+    expect(getDossierDashboardCounts([submitted], [document(1, 'VALIDE')])).toEqual({
+      received: 1,
+      incomplete: 0,
+      complete: 1,
+    })
+    expect(Object.keys(getDossierDashboardCounts([submitted], [])).sort()).toEqual(['complete', 'incomplete', 'received'])
   })
 })

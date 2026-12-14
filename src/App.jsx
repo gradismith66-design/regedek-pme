@@ -17,7 +17,13 @@ import {
   releaseQuarantinedOfflineOperations,
 } from './offlineStore.js'
 import { syncPendingOfflineOperations } from './offlineSync.js'
-import { DOSSIER_DASHBOARD_CATEGORIES, getDossierDashboardCounts, matchesDossierDashboardCategory } from './dashboard.logic.js'
+import {
+  DOSSIER_DASHBOARD_CATEGORIES,
+  getDossierDashboardCounts,
+  getRegulatoryDashboardCounts,
+  matchesDossierDashboardCategory,
+  REGULATORY_DASHBOARD_CATEGORIES,
+} from './dashboard.logic.js'
 const TerrainApp = lazy(() => import('./Terrain.jsx'))
 const BagSales = lazy(() => import('./BagSales.jsx'))
 
@@ -1294,6 +1300,10 @@ export default function App() {
     return { asked: current.filter(d => d.required).length, received: current.filter(d => Boolean(d.path)).length, approved: current.filter(d => d.status === 'VALIDE').length, pending: current.filter(d => d.status === 'EN_ATTENTE_DE_VERIFICATION').length, missing: current.filter(d => d.required && ['MANQUANT', 'REJETE'].includes(d.status)).length }
   }
   const dossierTrackingCounts = useMemo(() => getDossierDashboardCounts(rows, documents), [rows, documents])
+  const regulatoryTrackingCounts = useMemo(
+    () => getRegulatoryDashboardCounts(rows, moratoriumToday),
+    [rows, moratoriumToday],
+  )
 
   const filtered = rows.filter(r =>
     (!q || [r.id, r.numero, String(r.numero).padStart(3, '0'), r.nom, r.contact, r.numAut, r.authorizationReference, r.adresse, r.tel].join(' ').toLowerCase().includes(q.trim().toLowerCase())) &&
@@ -2212,23 +2222,17 @@ export default function App() {
     value: count(row => authTag(row.authorizationStatus, row.authorizationExpiryDate).label === AUTH_LABELS[status]),
     onClick: () => goAuthorization(status),
   }))
-  const regulatoryDashboardCards = [
-    { status: 'EXPIRE', label: 'PME expirées', tone: 'tone-red' },
-    { status: 'EN_ETUDE_ADMINISTRATIVE', label: 'Paiements en étude administrative', tone: 'tone-blue' },
-    { status: 'EN_ATTENTE_INSPECTION', label: "Paiements en attente d'inspection", tone: 'tone-orange' },
-    { status: 'EN_ATTENTE_SIGNATURE', label: 'PME en attente de signature', tone: 'tone-purple' },
-    { status: 'AUTORISE', label: 'PME autorisées', tone: 'tone-green' },
-    { status: 'NON_CONFORME', label: 'PME non conformes', tone: 'tone-red' },
-  ].map(card => ({
+  const regulatoryDashboardCards = REGULATORY_DASHBOARD_CATEGORIES.map((card, index) => ({
     ...card,
-    value: count(row => getAdministrativeAuthorizationStatus(row, todayKinshasa()) === card.status),
+    tone: ['tone-red', 'tone-blue', 'tone-orange', 'tone-purple', 'tone-green', 'tone-red'][index],
+    value: regulatoryTrackingCounts[card.status],
     onClick: () => goAuthorization(card.status),
   }))
   const dossierTrackingCards = Object.entries(DOSSIER_DASHBOARD_CATEGORIES).map(([category, label], index) => ({
     category,
     label,
     value: dossierTrackingCounts[category],
-    tone: ['tone-blue', 'tone-orange', 'tone-red', 'tone-green'][index],
+    tone: ['tone-blue', 'tone-orange', 'tone-green'][index],
     onClick: () => goDossierCategory(category),
   }))
   const historicalAuthorizationCards = [
@@ -2333,7 +2337,7 @@ export default function App() {
           cards={regulatoryDashboardCards}
         />
         <DashboardPrioritySection
-          title="DOSSIERS"
+          title="Suivi administratif des dossiers des PME"
           className="dossier-priority"
           cards={dossierTrackingCards}
         />
