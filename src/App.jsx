@@ -17,6 +17,7 @@ import {
   releaseQuarantinedOfflineOperations,
 } from './offlineStore.js'
 import { syncPendingOfflineOperations } from './offlineSync.js'
+import { DOSSIER_DASHBOARD_CATEGORIES, getDossierDashboardCounts, matchesDossierDashboardCategory } from './dashboard.logic.js'
 const TerrainApp = lazy(() => import('./Terrain.jsx'))
 const BagSales = lazy(() => import('./BagSales.jsx'))
 
@@ -384,6 +385,24 @@ function DashboardStatSection({ title, cards, chart, note }) {
   </section>
 }
 
+function DashboardPrioritySection({ title, cards, className = '' }) {
+  return <section className={`dashboard-priority-section ${className}`}>
+    <h2>{title}</h2>
+    <div className="dashboard-priority-cards">
+      {cards.map(card => <button
+        className={`dashboard-priority-card ${card.tone}`}
+        key={card.label}
+        onClick={card.onClick}
+        aria-label={`Consulter ${card.label.toLowerCase()} : ${card.value} PME`}
+      >
+        <strong>{card.value.toLocaleString('fr-FR')}</strong>
+        <span>{card.label}</span>
+        <small>Consulter la liste <span aria-hidden="true">→</span></small>
+      </button>)}
+    </div>
+  </section>
+}
+
 function TrendBarChart({ title, data, format = value => value.toLocaleString('fr-FR'), note }) {
   const max = Math.max(1, ...data.map(item => item.value))
   return <section className="dashboard-chart" aria-label={title}>
@@ -467,6 +486,7 @@ export default function App() {
   const [fStatAut, setFStatAut] = useState('')
   const [fStatMin, setFStatMin] = useState('')
   const [fDossierStatus, setFDossierStatus] = useState('')
+  const [fDashboardDossierCategory, setFDashboardDossierCategory] = useState('')
   const [fAuthorizationStatus, setFAuthorizationStatus] = useState('')
   const [fInspectorArchiveState, setFInspectorArchiveState] = useState('all')
   const [fYear, setFYear] = useState('')
@@ -1273,6 +1293,7 @@ export default function App() {
     const current = documents.filter(d => d.pmeId === id)
     return { asked: current.filter(d => d.required).length, received: current.filter(d => Boolean(d.path)).length, approved: current.filter(d => d.status === 'VALIDE').length, pending: current.filter(d => d.status === 'EN_ATTENTE_DE_VERIFICATION').length, missing: current.filter(d => d.required && ['MANQUANT', 'REJETE'].includes(d.status)).length }
   }
+  const dossierTrackingCounts = useMemo(() => getDossierDashboardCounts(rows, documents), [rows, documents])
 
   const filtered = rows.filter(r =>
     (!q || [r.id, r.numero, String(r.numero).padStart(3, '0'), r.nom, r.contact, r.numAut, r.authorizationReference, r.adresse, r.tel].join(' ').toLowerCase().includes(q.trim().toLowerCase())) &&
@@ -1288,6 +1309,7 @@ export default function App() {
     (!fYear || r.year === fYear) &&
     (!fTransaction || r.transaction === fTransaction) &&
     (!fRenewal || (fRenewal === 'oui' ? r.transaction === 'Renouvellement' : r.transaction !== 'Renouvellement')) &&
+    (!fDashboardDossierCategory || matchesDossierDashboardCategory(r, documents, fDashboardDossierCategory)) &&
     (!fIncomplete || r.isIncomplete || documentStats(r.id).missing > 0))
 
   const count = (f) => rows.filter(f).length
@@ -2157,7 +2179,7 @@ export default function App() {
   const go = (stat, field = 'fStatAut') => {
     setFStatAut(field === 'fStatAut' ? stat : '')
     setFStatMin(field === 'fStatMin' ? stat : '')
-    setFDossierStatus(''); setFAuthorizationStatus('')
+    setFDossierStatus(''); setFDashboardDossierCategory(''); setFAuthorizationStatus('')
     setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false)
     setTab('pme')
   }
@@ -2166,8 +2188,9 @@ export default function App() {
     go('')
     setFIncomplete(true)
   }
-  const goDossier = status => { setFDossierStatus(status); setFAuthorizationStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
-  const goAuthorization = status => { setFAuthorizationStatus(status); setFDossierStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
+  const goDossier = status => { setFDossierStatus(status); setFDashboardDossierCategory(''); setFAuthorizationStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
+  const goDossierCategory = category => { setFDashboardDossierCategory(category); setFDossierStatus(''); setFAuthorizationStatus(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
+  const goAuthorization = status => { setFAuthorizationStatus(status); setFDossierStatus(''); setFDashboardDossierCategory(''); setFStatAut(''); setFStatMin(''); setQ(''); setFType(''); setFCommune(''); setFRegisteredFrom(''); setFRegisteredTo(''); setFYear(''); setFTransaction(''); setFRenewal(''); setFIncomplete(false); setTab('pme') }
 
   const dossierDashboardCards = [
     { label: 'PME suivies', value: rows.length, onClick: () => goDossier('') },
@@ -2188,6 +2211,25 @@ export default function App() {
     label: AUTH_LABELS[status],
     value: count(row => authTag(row.authorizationStatus, row.authorizationExpiryDate).label === AUTH_LABELS[status]),
     onClick: () => goAuthorization(status),
+  }))
+  const regulatoryDashboardCards = [
+    { status: 'EXPIRE', label: 'PME expirées', tone: 'tone-red' },
+    { status: 'EN_ETUDE_ADMINISTRATIVE', label: 'Paiements en étude administrative', tone: 'tone-blue' },
+    { status: 'EN_ATTENTE_INSPECTION', label: "Paiements en attente d'inspection", tone: 'tone-orange' },
+    { status: 'EN_ATTENTE_SIGNATURE', label: 'PME en attente de signature', tone: 'tone-purple' },
+    { status: 'AUTORISE', label: 'PME autorisées', tone: 'tone-green' },
+    { status: 'NON_CONFORME', label: 'PME non conformes', tone: 'tone-red' },
+  ].map(card => ({
+    ...card,
+    value: count(row => getAdministrativeAuthorizationStatus(row, todayKinshasa()) === card.status),
+    onClick: () => goAuthorization(card.status),
+  }))
+  const dossierTrackingCards = Object.entries(DOSSIER_DASHBOARD_CATEGORIES).map(([category, label], index) => ({
+    category,
+    label,
+    value: dossierTrackingCounts[category],
+    tone: ['tone-blue', 'tone-orange', 'tone-red', 'tone-green'][index],
+    onClick: () => goDossierCategory(category),
   }))
   const historicalAuthorizationCards = [
     { label: 'Dossiers PME suivis', value: rows.length, onClick: () => go('') },
@@ -2280,7 +2322,66 @@ export default function App() {
     <main>
       {notice && <p role="alert" className="notice">{notice}</p>}
       {activityNotification && <p className="activity-notification" role="status">{activityNotification}<button className="btn sec" onClick={() => setActivityNotification('')}>Fermer</button></p>}
-      {activeTab === 'dash' && <>
+      {activeTab === 'dash' && (role === 'admin' ? <div className="admin-dashboard">
+        <div className="admin-dashboard-heading">
+          <div><p>REGEDEK PME</p><h1>Tableau de bord</h1></div>
+          <span>Connecté : {session?.user?.email}</span>
+        </div>
+        <DashboardPrioritySection
+          title="Situation réglementaire REGEDEK"
+          className="regulatory-priority"
+          cards={regulatoryDashboardCards}
+        />
+        <DashboardPrioritySection
+          title="DOSSIERS"
+          className="dossier-priority"
+          cards={dossierTrackingCards}
+        />
+        <section className="dashboard-visualizations">
+          <div className="dashboard-visualizations-heading">
+            <div><h2>Histogrammes et graphiques</h2><p>Évolutions et répartitions calculées à partir des données accessibles.</p></div>
+            <label className="period-filter">Regrouper les évolutions par
+              <select value={dashboardPeriod} onChange={event => setDashboardPeriod(event.target.value)}>
+                <option value="day">Jour — 14 derniers jours</option>
+                <option value="month">Mois — 12 derniers mois</option>
+                <option value="year">Année — 5 dernières années</option>
+              </select>
+            </label>
+          </div>
+          <div className="dashboard-chart-grid">
+            <HorizontalBarChart
+              title="PME par situation réglementaire"
+              data={regulatoryDashboardCards.map(card => ({ label: card.label, value: card.value }))}
+            />
+            <HorizontalBarChart
+              title="Dossiers par statut administratif"
+              data={DOSSIER_STATUSES.map(status => ({
+                label: DOSSIER_LABELS[status],
+                value: count(row => row.dossierStatus === status),
+              }))}
+            />
+            <TrendBarChart title="Évolution des enregistrements PME" data={dashboardPmeTrend} />
+            <TrendBarChart title="Évolution du nombre d’achats" data={dashboardPurchaseTrend} />
+            {dashboardAmountTrends.length
+              ? dashboardAmountTrends.map(series => <TrendBarChart
+                key={series.currency}
+                title={`Évolution des montants — ${series.currency}`}
+                data={series.data}
+                format={value => value.toLocaleString('fr-FR', { maximumFractionDigits: 2 })}
+                note="Les équivalents utilisent le taux enregistré pour chaque achat; les achats historiques sans taux ne sont pas convertis."
+              />)
+              : <section className="dashboard-chart"><h3>Montants d’achats validés</h3><p className="chart-empty">Aucun achat validé avec un montant enregistré; aucun montant n’est estimé à partir des quantités.</p></section>}
+            {canReadActivities && <>
+              <HorizontalBarChart title="Activités par administrateur" data={dashboardActivityByStaff} />
+              <TrendBarChart
+                title="Évolution des activités"
+                data={dashboardActivityTrend}
+                note={dashboardActivityBusy ? 'Actualisation des activités…' : `${dashboardActivities.length.toLocaleString('fr-FR')} activités chargées pour la période choisie.`}
+              />
+            </>}
+          </div>
+        </section>
+      </div> : <>
         <div className="dashboard-period-toolbar">
           <p>Statistiques réelles du registre; les achats se mettent à jour automatiquement.</p>
           <label className="period-filter">Regrouper les évolutions par
@@ -2361,9 +2462,13 @@ export default function App() {
           <div className="row"><h2>Activités récentes</h2><button className="btn sec" onClick={() => setTab('activity')}>Consulter le journal</button></div>
           <ActivityEntries rows={recentActivities} pmes={[...pmes, ...archivedPmes]} achats={achats} />
         </section>}
-      </>}
+      </>)}
 
       {activeTab === 'pme' && <>
+        {fDashboardDossierCategory && <div className="dashboard-filter-notice" role="status">
+          <span>Filtre du tableau de bord : <strong>{DOSSIER_DASHBOARD_CATEGORIES[fDashboardDossierCategory]}</strong></span>
+          <button className="btn sec" onClick={() => setFDashboardDossierCategory('')}>Effacer le filtre</button>
+        </div>}
         <div className="bar filters">
           <input placeholder="Recherche par N° PME, entreprise, autorisation ou téléphone" value={q} onChange={e => setQ(e.target.value)} />
           {role === 'inspecteur' && <select aria-label="Filtrer les PME archivées" value={fInspectorArchiveState} onChange={e => setFInspectorArchiveState(e.target.value)}>
@@ -2385,7 +2490,7 @@ export default function App() {
             <option value="">Échéance historique REGEDEK</option>
             {['Valide', 'À renouveler', 'Expiré', 'Non renseigné', 'À vérifier'].map(s => <option key={s}>{s}</option>)}
           </select>
-          <select aria-label="Statut du dossier PME" value={fDossierStatus} onChange={e => setFDossierStatus(e.target.value)}>
+          <select aria-label="Statut du dossier PME" value={fDossierStatus} onChange={e => { setFDashboardDossierCategory(''); setFDossierStatus(e.target.value) }}>
             <option value="">Statut du dossier PME</option>
             {DOSSIER_STATUSES.map(s => <option key={s} value={s}>{DOSSIER_LABELS[s]}</option>)}
           </select>
@@ -2410,7 +2515,7 @@ export default function App() {
             <option value="oui">Oui</option>
             <option value="non">Non</option>
           </select>
-          <label className="check"><input type="checkbox" checked={fIncomplete} onChange={e => setFIncomplete(e.target.checked)} /> Dossiers incomplets</label>
+          <label className="check"><input type="checkbox" checked={fIncomplete} onChange={e => { setFDashboardDossierCategory(''); setFIncomplete(e.target.checked) }} /> Dossiers incomplets</label>
           {canCreatePme && <button className="btn" onClick={() => setEdit({ ...VIDE })}>+ Nouvelle PME</button>}
           {hasPermission('reports.read') && <button className="btn sec" onClick={exportCsv}>Exporter CSV</button>}
           {canReadReports && <button className="btn sec" onClick={exportAdministrativeReport}>Télécharger le rapport Excel</button>}
