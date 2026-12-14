@@ -130,6 +130,35 @@ function assertBackend() {
 
 export async function fetchPmes(search: string, from = 0, pageSize = 30, includeArchived = false, statusFilter = '', archivedOnly = false) {
   const client = assertBackend()
+
+  if (statusFilter.startsWith('dashboard:')) {
+    let allQuery = client.from('pmes')
+      .select('id,nom,type,authorization_status,dossier_status,authorization_reference,authorization_expiry_date,adresse,communes,contact,tel,email,dossier_observations,authorization_observations,archived_at')
+      .order('nom', { ascending: true })
+      .range(0, 9999)
+    if (!includeArchived) allQuery = allQuery.is('archived_at', null)
+    if (archivedOnly) allQuery = allQuery.not('archived_at', 'is', null)
+
+    const [pmeResult, reportResult] = await Promise.all([
+      allQuery,
+      client.from('pme_inspection_reports').select('pme_id,result'),
+    ])
+    if (pmeResult.error) throw pmeResult.error
+    if (reportResult.error) throw reportResult.error
+
+    const term = search.trim().toLocaleLowerCase('fr')
+    const reportRows = (reportResult.data ?? []) as { pme_id: number; result: string }[]
+    const inspectedIds = new Set(reportRows.map(report => report.pme_id))
+    const nonCompliantIds = new Set(reportRows.filter(report => report.result === 'NON_CONFORME').map(report => report.pme_id))
+    const filtered = ((pmeResult.data ?? []) as Pme[]).filter(pme => {
+      if (term && ![pme.nom, pme.authorization_reference, String(pme.id)].some(value => value?.toLocaleLowerCase('fr').includes(term))) return false
+      if (statusFilter === 'dashboard:INSPECTED') return inspectedIds.has(pme.id)
+      if (statusFilter === 'dashboard:NON_COMPLIANT') return pme.authorization_status === 'NON_CONFORME' || nonCompliantIds.has(pme.id)
+      return true
+    })
+    return { rows: filtered.slice(from, from + pageSize), count: filtered.length }
+  }
+
   let query = client.from('pmes')
     .select('id,nom,type,authorization_status,dossier_status,authorization_reference,authorization_expiry_date,adresse,communes,contact,tel,email,dossier_observations,authorization_observations,archived_at', { count: 'exact' })
     .order('nom', { ascending: true })

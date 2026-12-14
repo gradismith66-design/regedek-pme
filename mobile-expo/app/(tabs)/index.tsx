@@ -73,16 +73,24 @@ export default function HomeScreen() {
         <>
           <View style={styles.metrics}>
             {[
-              ['PME enregistrées', inspectorStats.total_pmes],
-              ['PME autorisées', inspectorStats.authorized_pmes],
-              ['En attente d’inspection', inspectorStats.pending_inspection_pmes],
-              ['Déjà inspectées', inspectorStats.inspected_pmes],
-              ['Non conformes', inspectorStats.non_compliant_pmes],
-            ].map(([label, value]) => (
-              <Card style={styles.metric} key={label}>
-                <Text style={styles.metricValue}>{Number(value).toLocaleString('fr-FR')}</Text>
-                <Text style={styles.metricLabel}>{label}</Text>
-              </Card>
+              ['PME enregistrées', inspectorStats.total_pmes, 'all'],
+              ['PME autorisées', inspectorStats.authorized_pmes, 'authorized'],
+              ['En attente d’inspection', inspectorStats.pending_inspection_pmes, 'pending'],
+              ['Déjà inspectées', inspectorStats.inspected_pmes, 'inspected'],
+              ['Non conformes', inspectorStats.non_compliant_pmes, 'non_compliant'],
+            ].map(([label, value, filter]) => (
+              <Pressable
+                key={String(label)}
+                accessibilityRole="button"
+                accessibilityLabel={`Afficher ${String(label).toLocaleLowerCase('fr')}`}
+                onPress={() => router.push({ pathname: '/(tabs)/pmes', params: { filter: String(filter) } })}
+                style={({ pressed }) => [styles.metricPressable, pressed && styles.metricPressed]}
+              >
+                <Card style={styles.metric}>
+                  <Text style={styles.metricValue}>{Number(value).toLocaleString('fr-FR')}</Text>
+                  <Text style={styles.metricLabel}>{String(label)}</Text>
+                </Card>
+              </Pressable>
             ))}
           </View>
           <BodyText muted>Statistiques globales en lecture seule. Les inspections et informations détaillées restent limitées aux affectations du compte.</BodyText>
@@ -148,7 +156,9 @@ function ReportCard({ report, onPress }: { report: InspectionReport; onPress: ()
 }
 
 const styles = StyleSheet.create({
-  metrics: { flexDirection: 'row', gap: 10 },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  metricPressable: { width: '48%' },
+  metricPressed: { opacity: 0.75 },
   metric: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 104 },
   metricValue: { color: colors.green, fontSize: 28, fontWeight: '900' },
   metricLabel: { color: colors.muted, fontSize: 12, fontWeight: '700', textAlign: 'center' },

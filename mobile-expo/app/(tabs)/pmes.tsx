@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { useFocusEffect, useRouter } from 'expo-router'
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 
 import { useAuth } from '@/src/auth/AuthProvider'
@@ -10,9 +10,20 @@ import { colors } from '@/src/theme'
 
 export default function PmesScreen() {
   const router = useRouter()
+  const { filter: requestedFilter } = useLocalSearchParams<{ filter?: string }>()
   const { accessVerified, permissions, online, session, role } = useAuth()
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState(() => {
+    if (role !== 'inspecteur' || !requestedFilter) return ''
+    const filters: Record<string, string> = {
+      all: '',
+      authorized: 'authorization:AUTORISE',
+      pending: 'authorization:EN_ATTENTE_INSPECTION',
+      inspected: 'dashboard:INSPECTED',
+      non_compliant: 'dashboard:NON_COMPLIANT',
+    }
+    return filters[requestedFilter] ?? ''
+  })
   const [archivedOnly, setArchivedOnly] = useState(false)
   const [rows, setRows] = useState<Pme[]>([])
   const [scheduledAppointments, setScheduledAppointments] = useState<Appointment[]>([])
@@ -34,7 +45,15 @@ export default function PmesScreen() {
         const cached = await readCachedPmes(session.user.id)
         const term = search.trim().toLocaleLowerCase('fr')
         const filtered = cached.filter(pme => (!term || [pme.nom, pme.authorization_reference, String(pme.id)].some(value => value?.toLocaleLowerCase('fr').includes(term)))
-          && (!statusFilter || pme[statusFilter.startsWith('authorization:') ? 'authorization_status' : 'dossier_status'] === statusFilter.split(':')[1])
+          && (!statusFilter || (statusFilter.startsWith('authorization:')
+            ? pme.authorization_status === statusFilter.split(':')[1]
+            : statusFilter.startsWith('dossier:')
+              ? pme.dossier_status === statusFilter.split(':')[1]
+              : statusFilter === 'dashboard:INSPECTED'
+                ? true
+                : statusFilter === 'dashboard:NON_COMPLIANT'
+                  ? pme.authorization_status === 'NON_CONFORME'
+                  : true))
           && (!archivedOnly || Boolean(pme.archived_at)))
         setRows(filtered.slice(page * pageSize, (page + 1) * pageSize)); setCount(filtered.length); setError('Données mises en cache sur ce téléphone; la liste complète nécessite une première synchronisation en ligne.')
       } else { setRows([]); setCount(0); setError('Connecte-toi au réseau pour revalider l’accès aux PME.') }
@@ -91,7 +110,7 @@ export default function PmesScreen() {
         returnKeyType="search"
       />
       {role === 'inspecteur' ? <View style={styles.filters}>
-        {[['', 'Tous'], ['dossier:EN_COURS_DE_VERIFICATION', 'En cours de traitement'], ['authorization:EN_ETUDE_ADMINISTRATIVE', 'Étude administrative'], ['authorization:EN_ATTENTE_INSPECTION', 'Attente inspection'], ['authorization:EN_ATTENTE_SIGNATURE', 'Attente signature'], ['authorization:AUTORISE', 'Autorisé'], ['authorization:NON_CONFORME', 'Non conforme'], ['authorization:EXPIRE', 'Expiré']].map(([value, label]) => <Pressable key={value || 'all'} onPress={() => { setStatusFilter(value); setArchivedOnly(false); setPage(0) }} style={[styles.filterChip, statusFilter === value && !archivedOnly && styles.filterChipSelected]}><Text style={styles.filterText}>{label}</Text></Pressable>)}
+        {[['', 'Tous'], ['dossier:EN_COURS_DE_VERIFICATION', 'En cours de traitement'], ['authorization:EN_ETUDE_ADMINISTRATIVE', 'Étude administrative'], ['authorization:EN_ATTENTE_INSPECTION', 'Attente inspection'], ['authorization:EN_ATTENTE_SIGNATURE', 'Attente signature'], ['authorization:AUTORISE', 'Autorisé'], ['dashboard:INSPECTED', 'Déjà inspectées'], ['authorization:NON_CONFORME', 'Non conforme'], ['authorization:EXPIRE', 'Expiré']].map(([value, label]) => <Pressable key={value || 'all'} onPress={() => { setStatusFilter(value); setArchivedOnly(false); setPage(0) }} style={[styles.filterChip, statusFilter === value && !archivedOnly && styles.filterChipSelected]}><Text style={styles.filterText}>{label}</Text></Pressable>)}
         <Pressable onPress={() => { setArchivedOnly(value => !value); setStatusFilter(''); setPage(0) }} style={[styles.filterChip, archivedOnly && styles.filterChipSelected]}><Text style={styles.filterText}>{archivedOnly ? 'PME archivées ✓' : 'PME archivées'}</Text></Pressable>
       </View> : null}
       {role === 'inspecteur' && online && session ? <Pressable accessibilityRole="button" onPress={() => void (async () => {
