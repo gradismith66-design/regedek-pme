@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './supabase.js'
 import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
 import { getInspectionAgentName, isInspectionOnlyRole } from './inspectionAgents.js'
+import { shouldHideInspectionTab } from './staffExperience.js'
 import { COMMUNES_KINSHASA, parseCommunes } from './communes.js'
 import {
   createAdministrativeReportSheets,
@@ -442,24 +443,6 @@ function DashboardStatSection({ title, cards, chart, note }) {
       {note && <p className="metric-note">{note}</p>}
     </div>
     <div className="dashboard-stat-visual">{chart}</div>
-  </section>
-}
-
-function DashboardPrioritySection({ title, cards, className = '' }) {
-  return <section className={`dashboard-priority-section ${className}`}>
-    <h2>{title}</h2>
-    <div className="dashboard-priority-cards">
-      {cards.map(card => <button
-        className={`dashboard-priority-card ${card.tone}`}
-        key={card.label}
-        onClick={card.onClick}
-        aria-label={`Consulter ${card.label.toLowerCase()} : ${card.value} PME`}
-      >
-        <strong>{card.value.toLocaleString('fr-FR')}</strong>
-        <span>{card.label}</span>
-        <small>Consulter la liste <span aria-hidden="true">→</span></small>
-      </button>)}
-    </div>
   </section>
 }
 
@@ -994,6 +977,7 @@ export default function App() {
   const canManageStaff = hasPermission('staff.manage')
   const canReadActivities = hasPermission('activity.read')
   const canReadReports = hasPermission('reports.read')
+  const hidePmeInspectionsTab = shouldHideInspectionTab(session?.user?.email)
   const canExportAllData = hasPermission('pme.read')
     && hasPermission('purchase.read')
     && (role === 'agent' || canManageStaff)
@@ -1112,8 +1096,8 @@ export default function App() {
   }, [permissionsVerified, permissions])
 
   useEffect(() => {
-    if (tab === 'inspections' && !canReadInspections) setTab('dash')
-  }, [tab, canReadInspections])
+    if (tab === 'inspections' && (!canReadInspections || hidePmeInspectionsTab)) setTab('dash')
+  }, [tab, canReadInspections, hidePmeInspectionsTab])
 
   useEffect(() => {
     if (isTerrainRoute || !canReadActivities) return
@@ -1250,27 +1234,30 @@ export default function App() {
   useEffect(() => {
     if (isTerrainRoute || !['dash', 'summary'].includes(tab) || !session?.user?.id || !role) return
     let active = true
-    const refreshPmes = async () => {
+    let refreshInProgress = false
+    let refreshTimer
+    const refresh = async () => {
+      if (!active || document.visibilityState !== 'visible' || refreshInProgress) return
+      refreshInProgress = true
       try {
-        const allPmes = (await fetchAll('pmes', 'id')).map(toPme)
-        if (active) {
-          setPmes(allPmes.filter(pme => !pme.archivedAt))
-          setArchivedPmes(allPmes.filter(pme => pme.archivedAt))
-        }
+        const [pmeRows, purchaseRows, documentRows] = await Promise.all([
+          fetchAll('pmes', 'id'),
+          fetchAll('achats', 'date', false),
+          fetchAll('pme_documents', 'created_at', false),
+        ])
+        if (!active) return
+        const allPmes = pmeRows.map(toPme)
+        setPmes(allPmes.filter(pme => !pme.archivedAt))
+        setArchivedPmes(allPmes.filter(pme => pme.archivedAt))
+        setAchats(purchaseRows.map(toAchat))
+        setDocuments(documentRows.map(toDocument))
       } catch (error) {
         if (active) reportError(error)
+      } finally {
+        refreshInProgress = false
       }
-    }
-    const refreshPurchases = async () => {
-      try {
-        const purchases = (await fetchAll('achats', 'date', false)).map(toAchat)
-        if (active) setAchats(purchases)
-      } catch (error) {
-        if (active) reportError(error)
-      }
-    }
-    const refreshMoratoria = async () => {
-      if (!moratoriaAvailable) return
+
+      if (!active || !moratoriaAvailable) return
       try {
         const rows = sortMoratoriaLatestFirst((await fetchAll('pme_moratoria', 'created_at', false)).map(toMoratorium))
         if (active) setMoratoria(rows)
@@ -1279,21 +1266,29 @@ export default function App() {
         else if (active) reportError(error)
       }
     }
-    const refresh = () => {
-      if (document.visibilityState === 'visible') {
-        refreshPmes()
-        refreshPurchases()
-        refreshMoratoria()
-      }
+    const scheduleRefresh = () => {
+      window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(() => { void refresh() }, 200)
     }
-    const interval = window.setInterval(refresh, 60_000)
+    const channel = supabase.channel(`administrative-dashboard-${session.user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pmes' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'achats' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pme_documents' }, scheduleRefresh)
+      .subscribe(status => {
+        if (active && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
+          setNotice('La mise à jour instantanée du tableau de bord est indisponible. L’actualisation périodique reste active.')
+        }
+      })
+    const interval = window.setInterval(() => { void refresh() }, 30_000)
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refresh)
     return () => {
       active = false
       window.clearInterval(interval)
+      window.clearTimeout(refreshTimer)
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
+      supabase.removeChannel(channel)
     }
   }, [isTerrainRoute, tab, session?.user?.id, role, moratoriaAvailable])
 
@@ -2650,7 +2645,7 @@ export default function App() {
       <nav aria-label="Navigation principale">
         {(inspectionOnlyRole
           ? [['inspections', 'Inspections PME']]
-          : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
+          : [['dash', 'Tableau de bord'], ['pme', 'PME AUTORISÉES'], ...(canReadInspections && !hidePmeInspectionsTab ? [['inspections', 'Inspections PME']] : []), ...(canReadSummary ? [['summary', 'TABLEAU RÉCAPITULATIF']] : []), ...(canArchivePme ? [['archived', 'PME archivées']] : []), ['achats', 'Achats'], ...(canManageStaff ? [['users', 'Utilisateurs']] : []), ...(canReadActivities ? [['activity', 'Activités']] : []), ...(canReadReports ? [['reports', 'Rapports']] : []), ['cfg', 'Réglages']]).map(([k, l]) =>
           <button key={k} className={activeTab === k ? 'on' : ''} onClick={() => { setTab(k); if (k === 'activity') setUnreadActivityCount(0); if (k !== 'pme') { setFStatAut(''); setFStatMin(''); resetAuthorizationFilter() } }}>
             {l}{k === 'activity' && unreadActivityCount > 0 && <span className="activity-count">{unreadActivityCount}</span>}
           </button>)}
@@ -2659,66 +2654,7 @@ export default function App() {
     <main>
       {notice && <p role="alert" className="notice">{notice}</p>}
       {activityNotification && <p className="activity-notification" role="status">{activityNotification}<button className="btn sec" onClick={() => setActivityNotification('')}>Fermer</button></p>}
-      {activeTab === 'dash' && (role === 'admin' ? <div className="admin-dashboard">
-        <div className="admin-dashboard-heading">
-          <div><p>REGEDEK PME</p><h1>Tableau de bord</h1></div>
-          <span>Connecté : {session?.user?.email}</span>
-        </div>
-        <DashboardPrioritySection
-          title="Situation réglementaire REGEDEK"
-          className="regulatory-priority"
-          cards={regulatoryDashboardCards}
-        />
-        <DashboardPrioritySection
-          title="Suivi administratif des dossiers des PME"
-          className="dossier-priority"
-          cards={dossierTrackingCards}
-        />
-        <section className="dashboard-visualizations">
-          <div className="dashboard-visualizations-heading">
-            <div><h2>Histogrammes et graphiques</h2><p>Évolutions et répartitions calculées à partir des données accessibles.</p></div>
-            <label className="period-filter">Regrouper les évolutions par
-              <select value={dashboardPeriod} onChange={event => setDashboardPeriod(event.target.value)}>
-                <option value="day">Jour — 14 derniers jours</option>
-                <option value="month">Mois — 12 derniers mois</option>
-                <option value="year">Année — 5 dernières années</option>
-              </select>
-            </label>
-          </div>
-          <div className="dashboard-chart-grid">
-            <HorizontalBarChart
-              title="PME par situation réglementaire"
-              data={regulatoryDashboardCards.map(card => ({ label: card.label, value: card.value }))}
-            />
-            <HorizontalBarChart
-              title="Dossiers par statut administratif"
-              data={DOSSIER_STATUSES.map(status => ({
-                label: DOSSIER_LABELS[status],
-                value: count(row => row.dossierStatus === status),
-              }))}
-            />
-            <TrendBarChart title="Évolution des enregistrements PME" data={dashboardPmeTrend} />
-            <TrendBarChart title="Évolution du nombre d’achats" data={dashboardPurchaseTrend} />
-            {dashboardAmountTrends.length
-              ? dashboardAmountTrends.map(series => <TrendBarChart
-                key={series.currency}
-                title={`Évolution des montants — ${series.currency}`}
-                data={series.data}
-                format={value => value.toLocaleString('fr-FR', { maximumFractionDigits: 2 })}
-                note="Les équivalents utilisent le taux enregistré pour chaque achat; les achats historiques sans taux ne sont pas convertis."
-              />)
-              : <section className="dashboard-chart"><h3>Montants d’achats validés</h3><p className="chart-empty">Aucun achat validé avec un montant enregistré; aucun montant n’est estimé à partir des quantités.</p></section>}
-            {canReadActivities && <>
-              <HorizontalBarChart title="Activités par administrateur" data={dashboardActivityByStaff} />
-              <TrendBarChart
-                title="Évolution des activités"
-                data={dashboardActivityTrend}
-                note={dashboardActivityBusy ? 'Actualisation des activités…' : `${dashboardActivities.length.toLocaleString('fr-FR')} activités chargées pour la période choisie.`}
-              />
-            </>}
-          </div>
-        </section>
-      </div> : <>
+      {activeTab === 'dash' && <>
         <div className="dashboard-period-toolbar">
           <p>Statistiques réelles du registre; les achats se mettent à jour automatiquement.</p>
           <label className="period-filter">Regrouper les évolutions par
@@ -2799,7 +2735,7 @@ export default function App() {
           <div className="row"><h2>Activités récentes</h2><button className="btn sec" onClick={() => setTab('activity')}>Consulter le journal</button></div>
           <ActivityEntries rows={recentActivities} pmes={[...pmes, ...archivedPmes]} achats={achats} />
         </section>}
-      </>)}
+      </>}
 
       {activeTab === 'pme' && <>
         {fDashboardDossierCategory && <div className="dashboard-filter-notice" role="status">
