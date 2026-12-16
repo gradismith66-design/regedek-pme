@@ -446,6 +446,24 @@ function DashboardStatSection({ title, cards, chart, note }) {
   </section>
 }
 
+function DashboardPrioritySection({ title, cards, className = '' }) {
+  return <section className={`dashboard-priority-section ${className}`}>
+    <h2>{title}</h2>
+    <div className="dashboard-priority-cards">
+      {cards.map(card => <button
+        className={`dashboard-priority-card ${card.tone}`}
+        key={card.label}
+        onClick={card.onClick}
+        aria-label={`Consulter ${card.label.toLowerCase()} : ${card.value} PME`}
+      >
+        <strong>{card.value.toLocaleString('fr-FR')}</strong>
+        <span>{card.label}</span>
+        <small>Consulter la liste <span aria-hidden="true">→</span></small>
+      </button>)}
+    </div>
+  </section>
+}
+
 function TrendBarChart({ title, data, format = value => value.toLocaleString('fr-FR'), note }) {
   const max = Math.max(1, ...data.map(item => item.value))
   return <section className="dashboard-chart" aria-label={title}>
@@ -978,6 +996,7 @@ export default function App() {
   const canReadActivities = hasPermission('activity.read')
   const canReadReports = hasPermission('reports.read')
   const hidePmeInspectionsTab = shouldHideInspectionTab(session?.user?.email)
+  const usesSuperAdminDashboard = role === 'admin' || hidePmeInspectionsTab
   const canExportAllData = hasPermission('pme.read')
     && hasPermission('purchase.read')
     && (role === 'agent' || canManageStaff)
@@ -2654,7 +2673,66 @@ export default function App() {
     <main>
       {notice && <p role="alert" className="notice">{notice}</p>}
       {activityNotification && <p className="activity-notification" role="status">{activityNotification}<button className="btn sec" onClick={() => setActivityNotification('')}>Fermer</button></p>}
-      {activeTab === 'dash' && <>
+      {activeTab === 'dash' && (usesSuperAdminDashboard ? <div className="admin-dashboard">
+        <div className="admin-dashboard-heading">
+          <div><p>REGEDEK PME</p><h1>Tableau de bord</h1></div>
+          <span>Connecté : {session?.user?.email}</span>
+        </div>
+        <DashboardPrioritySection
+          title="Situation réglementaire REGEDEK"
+          className="regulatory-priority"
+          cards={regulatoryDashboardCards}
+        />
+        <DashboardPrioritySection
+          title="Suivi administratif des dossiers des PME"
+          className="dossier-priority"
+          cards={dossierTrackingCards}
+        />
+        <section className="dashboard-visualizations">
+          <div className="dashboard-visualizations-heading">
+            <div><h2>Histogrammes et graphiques</h2><p>Évolutions et répartitions calculées à partir des données accessibles.</p></div>
+            <label className="period-filter">Regrouper les évolutions par
+              <select value={dashboardPeriod} onChange={event => setDashboardPeriod(event.target.value)}>
+                <option value="day">Jour — 14 derniers jours</option>
+                <option value="month">Mois — 12 derniers mois</option>
+                <option value="year">Année — 5 dernières années</option>
+              </select>
+            </label>
+          </div>
+          <div className="dashboard-chart-grid">
+            <HorizontalBarChart
+              title="PME par situation réglementaire"
+              data={regulatoryDashboardCards.map(card => ({ label: card.label, value: card.value }))}
+            />
+            <HorizontalBarChart
+              title="Dossiers par statut administratif"
+              data={DOSSIER_STATUSES.map(status => ({
+                label: DOSSIER_LABELS[status],
+                value: count(row => row.dossierStatus === status),
+              }))}
+            />
+            <TrendBarChart title="Évolution des enregistrements PME" data={dashboardPmeTrend} />
+            <TrendBarChart title="Évolution du nombre d’achats" data={dashboardPurchaseTrend} />
+            {dashboardAmountTrends.length
+              ? dashboardAmountTrends.map(series => <TrendBarChart
+                key={series.currency}
+                title={`Évolution des montants — ${series.currency}`}
+                data={series.data}
+                format={value => value.toLocaleString('fr-FR', { maximumFractionDigits: 2 })}
+                note="Les équivalents utilisent le taux enregistré pour chaque achat; les achats historiques sans taux ne sont pas convertis."
+              />)
+              : <section className="dashboard-chart"><h3>Montants d’achats validés</h3><p className="chart-empty">Aucun achat validé avec un montant enregistré; aucun montant n’est estimé à partir des quantités.</p></section>}
+            {canReadActivities && <>
+              <HorizontalBarChart title="Activités par administrateur" data={dashboardActivityByStaff} />
+              <TrendBarChart
+                title="Évolution des activités"
+                data={dashboardActivityTrend}
+                note={dashboardActivityBusy ? 'Actualisation des activités…' : `${dashboardActivities.length.toLocaleString('fr-FR')} activités chargées pour la période choisie.`}
+              />
+            </>}
+          </div>
+        </section>
+      </div> : <>
         <div className="dashboard-period-toolbar">
           <p>Statistiques réelles du registre; les achats se mettent à jour automatiquement.</p>
           <label className="period-filter">Regrouper les évolutions par
@@ -2735,7 +2813,7 @@ export default function App() {
           <div className="row"><h2>Activités récentes</h2><button className="btn sec" onClick={() => setTab('activity')}>Consulter le journal</button></div>
           <ActivityEntries rows={recentActivities} pmes={[...pmes, ...archivedPmes]} achats={achats} />
         </section>}
-      </>}
+      </>)}
 
       {activeTab === 'pme' && <>
         {fDashboardDossierCategory && <div className="dashboard-filter-notice" role="status">
