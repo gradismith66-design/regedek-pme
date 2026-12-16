@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './supabase.js'
 import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
-import { isInspectionOnlyRole } from './inspectionAgents.js'
+import { getInspectionAgentName, isInspectionOnlyRole } from './inspectionAgents.js'
 import { COMMUNES_KINSHASA, parseCommunes } from './communes.js'
 import {
   createAdministrativeReportSheets,
@@ -18,7 +18,13 @@ import {
 } from './offlineStore.js'
 import { syncPendingOfflineOperations } from './offlineSync.js'
 import { fetchPmeIdsByAuthorizationStatus } from './authorizationQuery.js'
-import { getInspectorCoordinationCounts, getLatestInspectionAppointment } from './inspectionCoordination.js'
+import {
+  filterInspectorAppointments,
+  getInspectorAppointmentDateKey,
+  getInspectorCoordinationCounts,
+  getInspectorSignatureCandidates,
+  getLatestInspectionAppointment,
+} from './inspectionCoordination.js'
 import {
   DOSSIER_DASHBOARD_CATEGORIES,
   getDossierDashboardCounts,
@@ -40,6 +46,21 @@ const normalize = (v) => (v ?? '').toString().trim()
 const supabaseProjectHost = import.meta.env.VITE_SUPABASE_URL?.match(/^https?:\/\/([^/]+)/)?.[1] || 'inconnu'
 const FIRST_ADMIN_EMAIL = 'gradismith66@gmail.com'
 const INSPECTION_APPOINTMENT_LABELS = { PLANIFIEE: 'Planifiée', VALIDEE: 'Validée', EFFECTUEE: 'Effectuée', REPORTEE: 'Reportée', ANNULEE: 'Annulée', REJETEE: 'Rejetée' }
+const INSPECTOR_PERMISSION_LABELS = {
+  'pme.read': 'Consulter les PME accessibles',
+  'document.read': 'Consulter les documents accessibles',
+  'inspection.read': 'Consulter les inspections et rendez-vous',
+  'inspection.create': 'Enregistrer et valider les comptes rendus',
+  'inspection.attachments.manage': 'Gérer les pièces jointes d’inspection',
+  'inspection.schedule.read': 'Consulter les planifications',
+  'inspection.schedule.validate': 'Confirmer un rendez-vous',
+  'inspection.schedule.reject': 'Rejeter un rendez-vous',
+  'inspection.schedule.reschedule': 'Reporter un rendez-vous',
+  'inspection.schedule.manage_assigned': 'Modifier ses rendez-vous attribués',
+  'inspection.schedule.assign': 'Affecter les rendez-vous aux inspecteurs',
+  'inspection.schedule.cancel': 'Annuler un rendez-vous',
+  'settings.read': 'Consulter les réglages',
+}
 const PHYSICAL_DOCUMENT_STATUSES = ['ATTENDU', 'PRESENTE', 'MANQUANT', 'NON_CONFORME']
 const PHYSICAL_DOCUMENT_LABELS = { ATTENDU: 'Attendu', PRESENTE: 'Présenté', MANQUANT: 'Manquant', NON_CONFORME: 'Non conforme' }
 const PHYSICAL_DOCUMENT_SUGGESTIONS = ['Documents administratifs', 'Pièce d’identité du représentant', 'RCCM', 'Document d’autorisation', 'Agrément']
@@ -933,6 +954,7 @@ export default function App() {
     'inspection.read',
     'inspection.create',
     'inspection.schedule',
+    'inspection.schedule.assign',
     'inspection.update',
     'inspection.documents.manage',
   ].some(hasPermission)
@@ -940,6 +962,8 @@ export default function App() {
   const canReadInspections = permissionsVerified && networkAvailable && hasPermission('inspection.read')
   const canManageAssignedAppointments = permissionsVerified && networkAvailable
     && role === 'inspecteur' && canReadInspections && canCreateInspection
+  const canAssignInspectionAppointments = permissionsVerified && networkAvailable
+    && role === 'inspecteur' && hasPermission('inspection.schedule.assign')
   const canEditAssignedAppointments = permissionsVerified && networkAvailable
     && role === 'inspecteur' && hasPermission('inspection.schedule.manage_assigned')
   const canCancelInspectionSchedules = permissionsVerified && networkAvailable
@@ -954,6 +978,7 @@ export default function App() {
   const activeTab = tab
   const canScheduleInspections = permissionsVerified && networkAvailable && (
     hasPermission('inspection.schedule')
+    || (role === 'inspecteur' && hasPermission('inspection.schedule.assign'))
     || (role === 'inspecteur' && hasPermission('inspection.attachments.manage'))
   )
   const canUpdateInspections = permissionsVerified && networkAvailable && hasPermission('inspection.update')
@@ -1070,7 +1095,10 @@ export default function App() {
   }, [tab, canManageStaff])
 
   useEffect(() => {
-    if (!permissionsVerified || !permissions.includes('inspection.schedule')) {
+    if (!permissionsVerified || !(
+      permissions.includes('inspection.schedule')
+      || permissions.includes('inspection.schedule.assign')
+    )) {
       setInspectionAgents([])
       return
     }
@@ -1177,6 +1205,47 @@ export default function App() {
       supabase.removeChannel(channel)
     }
   }, [isTerrainRoute, role, session?.user?.id, networkAvailable])
+
+  useEffect(() => {
+    if (isTerrainRoute || role !== 'inspecteur' || !canReadInspections || !session?.user?.id) return
+    let active = true
+    let refreshTimer
+    const refreshInspectionData = async () => {
+      try {
+        const [appointmentRows, reportRows, historyRows] = await Promise.all([
+          fetchAll('pme_inspection_appointments', 'scheduled_at', false),
+          fetchAll('pme_inspection_reports', 'inspection_date', false),
+          fetchAll('pme_inspection_appointment_history', 'created_at', false),
+        ])
+        if (!active) return
+        setInspectionAppointments(appointmentRows.map(toAppointment))
+        setInspections(reportRows.map(toInspection))
+        setInspectionAppointmentHistory(historyRows)
+      } catch (error) {
+        if (active) reportError(error)
+      }
+    }
+    const channel = supabase.channel(`pme-inspection-appointments-${session.user.id}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'pme_inspection_appointments',
+      }, () => {
+        if (!active) return
+        window.clearTimeout(refreshTimer)
+        refreshTimer = window.setTimeout(() => { void refreshInspectionData() }, 150)
+      })
+      .subscribe(status => {
+        if (active && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
+          setNotice('Les rendez-vous en temps réel sont indisponibles. Actualise la page pour récupérer les dernières données.')
+        }
+      })
+    return () => {
+      active = false
+      window.clearTimeout(refreshTimer)
+      supabase.removeChannel(channel)
+    }
+  }, [isTerrainRoute, role, canReadInspections, session?.user?.id])
 
   useEffect(() => {
     if (isTerrainRoute || !['dash', 'summary'].includes(tab) || !session?.user?.id || !role) return
@@ -1868,8 +1937,10 @@ export default function App() {
     if (!savedRow) { reportError(new Error('Le serveur n’a retourné aucun rendez-vous.')); return false }
     const saved = toAppointment(savedRow)
     setInspectionAppointments(current => appointment.id
-      ? current.map(item => item.id === saved.id ? saved : item)
-      : [saved, ...current])
+      ? current.some(item => String(item.id) === String(saved.id))
+        ? current.map(item => String(item.id) === String(saved.id) ? saved : item)
+        : [saved, ...current]
+      : [saved, ...current.filter(item => String(item.id) !== String(saved.id))])
     const successMessage = appointment.id ? 'Rendez-vous d’inspection modifié avec succès.' : 'Inspection planifiée avec succès.'
     setNotice(successMessage)
     void fetchAll('pme_inspection_appointment_history', 'created_at', false)
@@ -2216,8 +2287,12 @@ export default function App() {
     tab={tab}
     setTab={setTab}
     session={session}
+    permissions={permissions}
+    permissionsVerified={permissionsVerified}
+    networkAvailable={networkAvailable}
     stats={inspectorDashboardStats}
     appointments={inspectionAppointments}
+    agents={inspectionAgents}
     reports={inspections}
     pmes={pmes}
     authorizationHistory={authorizationHistory}
@@ -2228,6 +2303,7 @@ export default function App() {
     attachmentHistory={inspectionAttachmentHistory}
     canCreateInspection={canCreateInspection}
     canManageAssignedAppointments={canManageAssignedAppointments}
+    canAssignInspectionAppointments={canAssignInspectionAppointments}
     canEditAssignedAppointments={canEditAssignedAppointments}
     canCancelInspectionSchedules={canCancelInspectionSchedules}
     canValidateInspectionSchedules={canValidateInspectionSchedules}
@@ -2808,6 +2884,7 @@ export default function App() {
         canUpdate={canUpdateInspections}
         canCreateInspection={canCreateInspection}
         canManageAssignedAppointments={canManageAssignedAppointments}
+        canAssignInspectionAppointments={canAssignInspectionAppointments}
         canValidateInspectionSchedules={canValidateInspectionSchedules}
         canRejectInspectionSchedules={canRejectInspectionSchedules}
         canRescheduleInspectionSchedules={canRescheduleInspectionSchedules}
@@ -3139,9 +3216,9 @@ function AccessDenied({ notice, onSignOut }) {
 }
 
 function InspectorWorkspace({
-  tab, setTab, session, stats, appointments, reports, pmes, history, authorizationHistory,
+  tab, setTab, session, permissions, permissionsVerified, networkAvailable, stats, appointments, reports, pmes, history, authorizationHistory,
   inspectionNotifications, pendingInspectionDetails, attachments,
-  attachmentHistory, canCreateInspection, canManageAssignedAppointments, canEditAssignedAppointments,
+  attachmentHistory, agents, canCreateInspection, canManageAssignedAppointments, canAssignInspectionAppointments, canEditAssignedAppointments,
   canCancelInspectionSchedules, canValidateInspectionSchedules, canRejectInspectionSchedules,
   canRescheduleInspectionSchedules, canScheduleInspections, canExportInspections,
   onExportInspections, canManageAttachments, canRemoveAttachments,
@@ -3151,6 +3228,7 @@ function InspectorWorkspace({
   const [pmeSearch, setPmeSearch] = useState('')
   const [selectedPmeId, setSelectedPmeId] = useState(null)
   const [schedulePmeId, setSchedulePmeId] = useState('')
+  const pendingQueueRef = useRef(null)
   const unreadNotificationCount = inspectionNotifications.filter(item => !item.readAt).length
   const nav = [
     ['dash', 'Tableau de bord'],
@@ -3171,8 +3249,29 @@ function InspectorWorkspace({
     .some(value => String(value || '').toLocaleLowerCase('fr').includes(normalizedSearch)))
   const selectedPme = pmes.find(pme => String(pme.id) === String(selectedPmeId))
   const coordinationCounts = getInspectorCoordinationCounts(pmes, appointments)
-  const pendingPmes = pmes.filter(pme => pme.authorizationStatus === 'EN_ATTENTE_INSPECTION')
+  const signatureCandidates = getInspectorSignatureCandidates(pmes, appointments, reports, session.user.id)
   const pendingDetailsByPme = new Map(pendingInspectionDetails.map(item => [String(item.pmeId), item]))
+  const pendingPmeById = new Map(pmes
+    .filter(pme => pme.authorizationStatus === 'EN_ATTENTE_INSPECTION')
+    .map(pme => [String(pme.id), pme]))
+  for (const details of pendingInspectionDetails) {
+    const pmeId = String(details.pmeId)
+    const pme = pendingPmeById.get(pmeId)
+    pendingPmeById.set(pmeId, {
+      ...pme,
+      id: pme?.id ?? details.pmeId,
+      nom: pme?.nom || details.pmeName,
+      authorizationStatus: 'EN_ATTENTE_INSPECTION',
+      adresse: pme?.adresse || details.address,
+      communes: pme?.communes || details.communes,
+      contact: pme?.contact || details.contactName,
+      fonction: pme?.fonction || details.contactRole,
+      tel: pme?.tel || details.phone,
+      dossierObservations: pme?.dossierObservations || details.dossierObservations,
+      authorizationObservations: pme?.authorizationObservations || details.authorizationObservations,
+    })
+  }
+  const pendingPmes = [...pendingPmeById.values()]
   const openPme = async pmeId => {
     setSelectedPmeId(pmeId)
     setTab('pmes')
@@ -3184,6 +3283,10 @@ function InspectorWorkspace({
   const openScheduler = pmeId => {
     setSchedulePmeId(String(pmeId))
     setTab('inspections')
+  }
+  const openPendingQueue = () => {
+    pendingQueueRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    pendingQueueRef.current?.focus({ preventScroll: true })
   }
   return <div className="inspector-workspace">
     <header className="app-header">
@@ -3208,21 +3311,63 @@ function InspectorWorkspace({
           <div className="inspector-coordination-metrics">
             {[
               ['PME en attente d’inspection', coordinationCounts.pending],
-              ['Inspections à planifier', coordinationCounts.toSchedule],
-              ['Inspections planifiées', coordinationCounts.scheduled],
-              ['Inspections à effectuer', coordinationCounts.toPerform],
+              ['Rendez-vous à venir', coordinationCounts.upcoming],
+              ['Rendez-vous confirmés', coordinationCounts.confirmed],
               ['Inspections effectuées', coordinationCounts.completed],
               ['Rendez-vous reportés', coordinationCounts.postponed],
               ['Rendez-vous annulés', coordinationCounts.cancelled],
-            ].map(([label, value]) => <article className="inspector-coordination-metric" key={label}>
-              <span>{label}</span>
-              <strong>{value.toLocaleString('fr-FR')}</strong>
-            </article>)}
+            ].map(([label, value]) => label === 'PME en attente d’inspection'
+              ? <button
+                className="inspector-coordination-metric is-actionable"
+                key={label}
+                type="button"
+                aria-label={`Afficher les ${pendingPmes.length} PME en attente d’inspection`}
+                aria-controls="inspector-pending-queue"
+                onClick={openPendingQueue}
+              >
+                <span>{label}</span>
+                <strong>{pendingPmes.length.toLocaleString('fr-FR')}</strong>
+                <small>Afficher la liste complète <span aria-hidden="true">↓</span></small>
+              </button>
+              : <article className="inspector-coordination-metric" key={label}>
+                <span>{label}</span>
+                <strong>{value.toLocaleString('fr-FR')}</strong>
+              </article>)}
           </div>
         </div>
-        <section className="box inspector-pending-queue">
+        <section className="box inspector-signature-queue">
           <header className="inspector-queue-heading">
-            <div><h2>PME transmises pour inspection</h2><p>{pendingPmes.length.toLocaleString('fr-FR')} PME actuellement en attente</p></div>
+            <div><h2>Inspections terminées à transmettre à la signature</h2>
+              <p>{signatureCandidates.length.toLocaleString('fr-FR')} PME avec une inspection conforme pouvant être transmises.</p>
+            </div>
+          </header>
+          {signatureCandidates.length ? <div className="inspector-signature-list">
+            {signatureCandidates.map(({ pme, appointment, report }) => <article className="inspector-signature-item" key={pme.id}>
+              <div>
+                <span className="eyebrow">{pendingDetailsByPme.get(String(pme.id))?.dossierReference || `PME-${pme.id}`}</span>
+                <h3>{pme.nom}</h3>
+                <p>{pme.adresse || appointment.location || 'Adresse non renseignée'}{pme.communes ? ` · ${pme.communes}` : ''}</p>
+                <small>Inspection du {new Date(report.visitedAt).toLocaleString('fr-FR')} · {report.result === 'CONFORME' ? 'Conforme' : 'Conforme avec observations'}</small>
+              </div>
+              <InspectionPromotionAction
+                pme={pme}
+                appointment={appointment}
+                report={report}
+                canTransition={canCreateInspection}
+                onTransition={onTransitionAuthorization}
+              />
+            </article>)}
+          </div> : <p className="inspection-empty">Aucune inspection conforme en attente de transmission à la signature.</p>}
+        </section>
+        <section
+          className="box inspector-pending-queue"
+          id="inspector-pending-queue"
+          ref={pendingQueueRef}
+          tabIndex="-1"
+          aria-labelledby="inspector-pending-queue-title"
+        >
+          <header className="inspector-queue-heading">
+            <div><h2 id="inspector-pending-queue-title">PME transmises pour inspection</h2><p>{pendingPmes.length.toLocaleString('fr-FR')} PME actuellement en attente</p></div>
             <button type="button" className="btn sec" onClick={() => setTab('inspections')}>Voir les rendez-vous</button>
           </header>
           {pendingPmes.length ? <div className="inspector-queue-list">
@@ -3341,10 +3486,12 @@ function InspectorWorkspace({
       {tab === 'inspections' && <InspectionPlanning
         appointments={appointments}
         pmes={pmes}
+        agents={agents}
         reports={reports}
         history={history}
         attachments={attachments}
         attachmentHistory={attachmentHistory}
+        dossierReferences={Object.fromEntries(pendingInspectionDetails.map(item => [String(item.pmeId), item.dossierReference]))}
         canSchedule={canScheduleInspections}
         canUpdate={false}
         canCreateInspection={canCreateInspection}
@@ -3368,6 +3515,7 @@ function InspectorWorkspace({
         onDownload={onDownload}
         onPreview={onPreview}
         onRemove={onRemove}
+        onOpenPme={openPme}
       />}
       {tab === 'notifications' && <section className="box inspector-notifications-page">
         <p className="eyebrow">ALERTES DE TRANSMISSION</p>
@@ -3389,14 +3537,41 @@ function InspectorWorkspace({
           </article>)}
         </div> : <p className="inspection-empty">Aucune notification reçue pour le moment.</p>}
       </section>}
-      {tab === 'cfg' && <section className="box">
-        <h1>Réglages du compte</h1>
-        <dl>
-          <dt>Nom</dt><dd>{session.user.user_metadata?.full_name || session.user.user_metadata?.name || 'Non renseigné'}</dd>
-          <dt>Adresse e-mail</dt><dd>{session.user.email || 'Non renseignée'}</dd>
-          <dt>Rôle</dt><dd>Agent inspecteur</dd>
-        </dl>
-        <button className="btn sec" onClick={onSignOut}>Se déconnecter</button>
+      {tab === 'cfg' && <section className="inspector-account-settings">
+        <header className="inspector-settings-heading">
+          <div><p className="eyebrow">ESPACE PERSONNEL</p><h1>Réglages du compte</h1>
+            <p>Consultez votre identité, votre rôle et les accès associés à ce compte inspecteur.</p>
+          </div>
+        </header>
+        <div className="inspector-settings-grid">
+          <section className="box inspector-account-card">
+            <div className="inspector-account-identity">
+              <span className="inspector-account-avatar" aria-hidden="true">
+                {(session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email || 'I')
+                  .split(/\s+/).slice(0, 2).map(part => part[0]).join('').toLocaleUpperCase('fr')}
+              </span>
+              <div><h2>{session.user.user_metadata?.full_name || session.user.user_metadata?.name || 'Inspecteur'}</h2>
+                <p>{session.user.email || 'Adresse e-mail non renseignée'}</p>
+              </div>
+            </div>
+            <dl className="inspector-account-details">
+              <div><dt>Rôle</dt><dd><Tag s={{ label: 'Agent inspecteur', cls: 'bleu-fonce' }} /></dd></div>
+              <div><dt>État de session</dt><dd><span className={`inspector-connection-state${networkAvailable ? ' is-online' : ''}`}><i />{networkAvailable ? 'Connecté' : 'Hors connexion'}</span></dd></div>
+              <div><dt>Vérification des accès</dt><dd>{permissionsVerified ? 'Autorisations confirmées' : 'Vérification en cours'}</dd></div>
+            </dl>
+          </section>
+          <section className="box inspector-permissions-card">
+            <h2>Accès de ce compte</h2>
+            <p>Les actions disponibles restent limitées aux autorisations Supabase et aux inspections accessibles à votre profil.</p>
+            <ul>
+              {permissions.map(permission => <li key={permission}>{INSPECTOR_PERMISSION_LABELS[permission] || permission}</li>)}
+            </ul>
+          </section>
+        </div>
+        <section className="box inspector-account-security">
+          <div><h2>Sécurité et session</h2><p>La connexion et les données de compte sont gérées par le service sécurisé REGEDEK PME.</p></div>
+          <button className="btn sec" type="button" onClick={onSignOut}>Se déconnecter</button>
+        </section>
       </section>}
     </main>
   </div>
@@ -3799,7 +3974,7 @@ function InspectionForm({ onSave, onBusyChange = () => {}, appointmentId = null 
   </form>
 }
 
-function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, canSchedule, canUpdate, canCreateInspection = false, canManageAssignedAppointments = false, canEditAssignedAppointments = false, canCancelInspectionSchedules = false, canValidateInspectionSchedules = false, canRejectInspectionSchedules = false, canRescheduleInspectionSchedules = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', initialPmeId = '', onSave, onSaveReport, onTransitionAuthorization, onTransitionAppointment, onUpload, onOpen, onDownload, onPreview, onRemove }) {
+function InspectionPlanning({ appointments, pmes, agents = [], reports = [], history, attachments, attachmentHistory, dossierReferences = {}, canSchedule, canUpdate, canCreateInspection = false, canManageAssignedAppointments = false, canAssignInspectionAppointments = false, canEditAssignedAppointments = false, canCancelInspectionSchedules = false, canValidateInspectionSchedules = false, canRejectInspectionSchedules = false, canRescheduleInspectionSchedules = false, canManageAttachments, canRemoveAttachments, currentUserId = '', currentUserName = '', initialPmeId = '', onSave, onSaveReport, onTransitionAuthorization, onTransitionAppointment, onUpload, onOpen, onDownload, onPreview, onRemove, onOpenPme }) {
   const emptyForm = () => ({
     pmeId: initialPmeId,
     scheduledAt: '',
@@ -3814,26 +3989,45 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState('')
   const [plannerOpen, setPlannerOpen] = useState(Boolean(initialPmeId))
-  const [activeStatus, setActiveStatus] = useState('PLANIFIEE')
+  const [activeStatus, setActiveStatus] = useState('TOUS')
   const [transitionTarget, setTransitionTarget] = useState(null)
   const [reportTarget, setReportTarget] = useState(null)
+  const [selectedAppointmentId, setSelectedAppointmentId] = useState(null)
   const [reportBusy, setReportBusy] = useState(false)
   const [pmeFilter, setPmeFilter] = useState('')
+  const [pmeSelectionSearch, setPmeSelectionSearch] = useState('')
+  const [communeFilter, setCommuneFilter] = useState('')
+  const [appointmentPeriod, setAppointmentPeriod] = useState('ALL')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [inspectorFilter, setInspectorFilter] = useState('')
   const [planningView, setPlanningView] = useState('LISTE')
   const [calendarScale, setCalendarScale] = useState('MOIS')
-  const [calendarMonth, setCalendarMonth] = useState(() => {
-    const date = new Date()
-    return new Date(date.getFullYear(), date.getMonth(), 1)
-  })
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date())
   const submitLock = useRef(false)
   const pmeNames = new Map(pmes.map(pme => [String(pme.id), pme.nom]))
   const pmeById = new Map(pmes.map(pme => [String(pme.id), pme]))
   const schedulablePmes = canManageAssignedAppointments
     ? pmes.filter(pme => pme.authorizationStatus === 'EN_ATTENTE_INSPECTION')
     : pmes
+  const normalizedPmeSelectionSearch = pmeSelectionSearch.trim().toLocaleLowerCase('fr')
+  const visibleSchedulablePmes = schedulablePmes.filter(pme => [
+    pme.nom,
+    String(pme.id),
+    pme.authorizationReference,
+    pme.numAut,
+    pme.adresse,
+    pme.communes,
+    dossierReferences[String(pme.id)],
+  ].some(value => String(value || '').toLocaleLowerCase('fr').includes(normalizedPmeSelectionSearch)))
+  const selectedSchedulablePme = schedulablePmes.find(pme => String(pme.id) === String(form.pmeId))
+  const pmeSelectionOptions = selectedSchedulablePme
+    && !visibleSchedulablePmes.some(pme => String(pme.id) === String(selectedSchedulablePme.id))
+    ? [selectedSchedulablePme, ...visibleSchedulablePmes]
+    : visibleSchedulablePmes
+  const assignableAgents = canAssignInspectionAppointments && canManageAssignedAppointments
+    ? agents.filter(agent => agent.role === 'inspecteur')
+    : agents
   const appointmentById = new Map(appointments.map(item => [String(item.id), item]))
   const orderedReports = [...reports].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || Number(a.id) - Number(b.id))
   const reportByAppointment = new Map(orderedReports
@@ -3863,8 +4057,18 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
         setFormError('Le motif de modification est obligatoire.')
         return
       }
+      if (!form.id && !schedulablePmes.some(pme => String(pme.id) === String(form.pmeId))) {
+        setFormError('Sélectionnez une PME disponible dans la liste.')
+        return
+      }
+      if (!form.id && canAssignInspectionAppointments
+        && !assignableAgents.some(agent => agent.user_id === form.inspectorId)) {
+        setFormError('Sélectionnez un inspecteur autorisé dans la liste.')
+        return
+      }
       if (await onSave(form)) {
         setForm(emptyForm())
+        setPmeSelectionSearch('')
         setFormError('')
         if (!form.id) {
           setPlannerOpen(false)
@@ -3884,22 +4088,38 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
     setPlannerOpen(true)
     setPlanningView('LISTE')
   }, [initialPmeId])
-  const localDateKey = value => {
-    const date = new Date(value)
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-  }
-  const normalizedPmeFilter = pmeFilter.trim().toLocaleLowerCase('fr')
-  const filteredAppointments = appointments.filter(appointment => {
-    const appointmentDate = localDateKey(appointment.scheduledAt)
-    const pmeName = pmeNames.get(String(appointment.pmeId)) || `PME n° ${appointment.pmeId}`
-    return (!normalizedPmeFilter || `${pmeName} ${appointment.pmeId}`.toLocaleLowerCase('fr').includes(normalizedPmeFilter))
-      && (!dateFrom || appointmentDate >= dateFrom)
-      && (!dateTo || appointmentDate <= dateTo)
-      && (!inspectorFilter || String(appointment.inspectorId || '') === inspectorFilter)
+  useEffect(() => {
+    if (!selectedAppointmentId || planningView !== 'LISTE') return
+    document.getElementById(`inspection-appointment-${selectedAppointmentId}`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [selectedAppointmentId, planningView])
+  const localDateKey = getInspectorAppointmentDateKey
+  const filteredAppointments = filterInspectorAppointments(appointments, {
+    pmes,
+    dossierReferences: Object.fromEntries(pmes.map(pme => [
+      String(pme.id),
+      dossierReferences[String(pme.id)] || pme.authorizationReference || pme.numAut || `PME-${pme.id}`,
+    ])),
+    search: pmeFilter,
+    commune: communeFilter,
+    dateFrom,
+    dateTo,
+    period: appointmentPeriod,
+    status: 'TOUS',
+    inspectorId: inspectorFilter,
   })
   const visibleAppointments = filteredAppointments
     .filter(appointment => activeStatus === 'TOUS' || appointment.status === activeStatus)
+  const todayKey = localDateKey(new Date().toISOString())
+  const upcomingAppointments = visibleAppointments
+    .filter(appointment => localDateKey(appointment.scheduledAt) >= todayKey)
     .sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt))
+  const historicalAppointments = visibleAppointments
+    .filter(appointment => localDateKey(appointment.scheduledAt) < todayKey)
+    .sort((a, b) => new Date(b.scheduledAt) - new Date(a.scheduledAt))
+  const orderedAppointments = [...upcomingAppointments, ...historicalAppointments]
+  const communeOptions = [...new Set(pmes.flatMap(pme => String(pme.communes || '').split(/[,;·]/).map(value => value.trim()).filter(Boolean)))]
+    .sort((a, b) => a.localeCompare(b, 'fr'))
   const inspectorOptions = [...new Map(appointments.map(item => [String(item.inspectorId || ''), item.inspectorName || item.inspectorId || 'Non renseigné'])).entries()]
     .filter(([id]) => id)
     .sort((a, b) => a[1].localeCompare(b[1], 'fr'))
@@ -3930,46 +4150,101 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
   ]
   return <section className="inspection-planning">
     <header className="inspection-heading">
-      <div><h2>{canManageAssignedAppointments ? 'Mes planifications et rendez-vous' : 'Suivi des inspections'}</h2>
+      <div><h2>{canManageAssignedAppointments ? 'Tous mes rendez-vous d’inspection' : 'Suivi des inspections'}</h2>
         <p>{canManageAssignedAppointments ? 'Planifications accessibles, rendez-vous, validations et historique.' : canSchedule ? 'Planifie les visites et consulte leurs rapports et leur historique.' : 'Consulte tes affectations, documente la visite et suis son statut.'}</p>
       </div>
       {canSchedule && <button className="btn" type="button" onClick={() => { setPlannerOpen(value => !value); setForm(emptyForm()) }}>
         {plannerOpen ? 'Fermer le formulaire' : '+ Ajouter une inspection'}
       </button>}
     </header>
-    {canManageAssignedAppointments && <>
+    <>
       <div className="inspection-schedule-filters">
-        <label>PME<input value={pmeFilter} onChange={event => setPmeFilter(event.target.value)} placeholder="Nom ou numéro PME" /></label>
-        <label>Du<input type="date" value={dateFrom} onChange={event => setDateFrom(event.target.value)} /></label>
-        <label>Au<input type="date" value={dateTo} onChange={event => setDateTo(event.target.value)} /></label>
-        <label>Agent<select value={inspectorFilter} onChange={event => setInspectorFilter(event.target.value)}>
+        <label>Recherche<input value={pmeFilter} onChange={event => setPmeFilter(event.target.value)} placeholder="PME, référence, adresse, observations…" /></label>
+        <label>Commune<select value={communeFilter} onChange={event => setCommuneFilter(event.target.value)}>
+          <option value="">Toutes les communes</option>
+          {communeOptions.map(commune => <option key={commune} value={commune}>{commune}</option>)}
+        </select></label>
+        <label>Du<input type="date" value={dateFrom} onChange={event => { setDateFrom(event.target.value); setAppointmentPeriod('ALL') }} /></label>
+        <label>Au<input type="date" value={dateTo} onChange={event => { setDateTo(event.target.value); setAppointmentPeriod('ALL') }} /></label>
+        <label>Inspecteur<select value={inspectorFilter} onChange={event => setInspectorFilter(event.target.value)}>
           <option value="">Tous les agents</option>
           {inspectorOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select></label>
+      </div>
+      <div className="inspection-quick-filters" aria-label="Période des rendez-vous">
+        {[
+          ['TODAY', 'Aujourd’hui'],
+          ['WEEK', 'Cette semaine'],
+          ['MONTH', 'Ce mois'],
+          ['UPCOMING', 'À venir'],
+          ['ALL', 'Historique complet'],
+        ].map(([period, label]) => <button
+          key={period}
+          type="button"
+          className={`btn ${appointmentPeriod === period ? '' : 'sec'}`}
+          aria-pressed={appointmentPeriod === period}
+          onClick={() => { setAppointmentPeriod(period); setDateFrom(''); setDateTo('') }}
+        >{label}</button>)}
+        <button
+          type="button"
+          className="btn sec"
+          onClick={() => {
+            setPmeFilter('')
+            setCommuneFilter('')
+            setDateFrom('')
+            setDateTo('')
+            setInspectorFilter('')
+            setAppointmentPeriod('ALL')
+            setActiveStatus('TOUS')
+          }}
+        >Effacer les filtres</button>
       </div>
       <div className="inspection-view-switch" aria-label="Affichage des rendez-vous">
         <button type="button" className={planningView === 'LISTE' ? 'is-active' : ''} aria-pressed={planningView === 'LISTE'} onClick={() => setPlanningView('LISTE')}>Liste</button>
         <button type="button" className={planningView === 'CALENDRIER' ? 'is-active' : ''} aria-pressed={planningView === 'CALENDRIER'} onClick={() => setPlanningView('CALENDRIER')}>Calendrier</button>
       </div>
-    </>}
+    </>
     {(canSchedule && plannerOpen || canUpdate && form.id || canEditAssignedAppointments && form.id) && <form className="admin-editor inspection-editor" onSubmit={submit}>
       <h3>{form.id ? 'Modifier le rendez-vous' : 'Nouvelle inspection planifiée'}</h3>
       {formError && <p className="notice" role="alert">{formError}</p>}
       <div className="grid">
-        <div><label>PME à inspecter</label><select value={form.pmeId} disabled={Boolean(form.id)} onChange={event => setForm(current => ({ ...current, pmeId: event.target.value }))} required>
-          <option value="">Sélectionner une PME</option>
-          {schedulablePmes.map(pme => <option key={pme.id} value={pme.id}>{pme.nom} · PME n° {pme.id}</option>)}
-        </select></div>
+        <div className="inspection-pme-picker">
+          <label htmlFor="inspection-pme-search">Rechercher une PME à inspecter</label>
+          <input
+            id="inspection-pme-search"
+            type="search"
+            value={pmeSelectionSearch}
+            disabled={Boolean(form.id)}
+            onChange={event => setPmeSelectionSearch(event.target.value)}
+            placeholder="Nom, référence, commune…"
+          />
+          <label htmlFor="inspection-pme-select">PME à inspecter</label>
+          <select id="inspection-pme-select" value={form.pmeId} disabled={Boolean(form.id)} onChange={event => setForm(current => ({ ...current, pmeId: event.target.value }))} required>
+            <option value="">Sélectionner une PME ({visibleSchedulablePmes.length})</option>
+            {pmeSelectionOptions.map(pme => {
+              const reference = dossierReferences[String(pme.id)] || pme.authorizationReference || pme.numAut || `PME-${pme.id}`
+              const location = [pme.communes, pme.adresse].filter(Boolean).join(' · ')
+              return <option key={pme.id} value={pme.id}>
+                {[pme.nom, reference, location].filter(Boolean).join(' · ')}
+              </option>
+            })}
+          </select>
+        </div>
         <div><label>Date et heure</label><input type="datetime-local" value={form.scheduledAt} onChange={event => setForm(current => ({ ...current, scheduledAt: event.target.value }))} required /></div>
         <div><label>Lieu de l’inspection</label><input value={form.location} onChange={event => setForm(current => ({ ...current, location: event.target.value }))} required /></div>
-        {canManageAssignedAppointments
+        {canManageAssignedAppointments && !canAssignInspectionAppointments
           ? <div><label>Inspecteur désigné</label><p>{currentUserName || 'Compte inspecteur connecté'}</p></div>
           : <div><label>Compte inspecteur</label><select value={form.inspectorId || ''} onChange={event => {
-            const inspector = agents.find(agent => agent.user_id === event.target.value)
-            setForm(current => ({ ...current, inspectorId: event.target.value, inspectorName: inspector?.email || current.inspectorName }))
+            const inspector = assignableAgents.find(agent => agent.user_id === event.target.value)
+            setForm(current => ({ ...current, inspectorId: event.target.value, inspectorName: getInspectionAgentName(inspector) || current.inspectorName }))
           }} required>
             <option value="">Sélectionner un inspecteur</option>
-            {agents.map(agent => <option key={agent.user_id} value={agent.user_id}>{agent.email} · {agent.role === 'inspecteur' ? 'Agent inspecteur' : agent.role === 'admin' ? 'Administrateur' : 'Agent'}</option>)}
+            {assignableAgents.map(agent => {
+              const name = getInspectionAgentName(agent)
+              return <option key={agent.user_id} value={agent.user_id}>
+                {name}{agent.email && name !== agent.email ? ` · ${agent.email}` : ''} · {agent.role === 'inspecteur' ? 'Inspecteur' : agent.role === 'admin' ? 'Administrateur' : 'Agent'}
+              </option>
+            })}
           </select></div>}
         <div><label>Nom complet de l’inspecteur</label><input value={form.inspectorName} onChange={event => setForm(current => ({ ...current, inspectorName: event.target.value }))} required /></div>
         <div className="full"><label>Observations ou instructions</label><textarea rows="3" value={form.instructions} onChange={event => setForm(current => ({ ...current, instructions: event.target.value }))} /></div>
@@ -3990,7 +4265,7 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
         onClick={() => setActiveStatus(category.status)}
       >{category.label}<span>{category.status === 'TOUS' ? filteredAppointments.length : filteredAppointments.filter(item => item.status === category.status).length}</span></button>)}
     </div>
-    {planningView === 'CALENDRIER' && canManageAssignedAppointments && <section className="inspection-calendar" aria-label="Calendrier des rendez-vous">
+    {planningView === 'CALENDRIER' && <section className="inspection-calendar" aria-label="Calendrier des rendez-vous">
       <header>
         <button className="btn sec" type="button" aria-label="Période précédente" onClick={() => moveCalendar(-1)}>‹</button>
         <h3>{calendarLabel}</h3>
@@ -4006,30 +4281,46 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
           const dayAppointments = visibleAppointments.filter(appointment => localDateKey(appointment.scheduledAt) === dateKey)
           return <div key={dateKey} className={`inspection-calendar-day${calendarScale === 'MOIS' && day.getMonth() !== calendarMonth.getMonth() ? ' is-outside-month' : ''}`}>
             <span>{calendarScale === 'JOUR' ? day.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) : day.getDate()}</span>
-            {dayAppointments.slice(0, calendarScale === 'JOUR' ? dayAppointments.length : 3).map(appointment => (
+            {dayAppointments.map(appointment => (
               <button
                 key={appointment.id}
                 type="button"
                 className={`inspection-calendar-event tag ${statusClass[appointment.status] || 'gris'}`}
-                onClick={() => { setActiveStatus(appointment.status); setPlanningView('LISTE') }}
-                title={`${pmeNames.get(String(appointment.pmeId)) || `PME n° ${appointment.pmeId}`} · ${new Date(appointment.scheduledAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`}
-              >{new Date(appointment.scheduledAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} · {pmeNames.get(String(appointment.pmeId)) || `PME ${appointment.pmeId}`}</button>
+                onClick={() => {
+                  setActiveStatus(appointment.status)
+                  setSelectedAppointmentId(appointment.id)
+                  setPlanningView('LISTE')
+                }}
+                title={`${pmeNames.get(String(appointment.pmeId)) || `PME n° ${appointment.pmeId}`} · ${INSPECTION_APPOINTMENT_LABELS[appointment.status] || appointment.status} · ${appointment.inspectorName || 'Inspecteur non renseigné'}`}
+              >{new Date(appointment.scheduledAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} · {pmeNames.get(String(appointment.pmeId)) || `PME ${appointment.pmeId}`} · {INSPECTION_APPOINTMENT_LABELS[appointment.status] || appointment.status}</button>
             ))}
-            {dayAppointments.length > 3 && <small>+{dayAppointments.length - 3} rendez-vous</small>}
           </div>
         })}
       </div>
     </section>}
-    {planningView === 'LISTE' && (visibleAppointments.length ? <div className="inspection-card-list">
-      {visibleAppointments.map(appointment => {
+    {planningView === 'LISTE' && <section className="inspection-all-appointments">
+      <header className="inspection-list-heading">
+        <div><h3>Tous mes rendez-vous d’inspection</h3>
+          <p>{visibleAppointments.length.toLocaleString('fr-FR')} rendez-vous affiché{visibleAppointments.length > 1 ? 's' : ''} sur {filteredAppointments.length.toLocaleString('fr-FR')} correspondance{filteredAppointments.length > 1 ? 's' : ''}.</p>
+        </div>
+      </header>
+      {visibleAppointments.length ? <div className="inspection-card-list">
+      {orderedAppointments.map(appointment => {
         const pme = pmeById.get(String(appointment.pmeId))
         const report = reportByAppointment.get(String(appointment.id))
         const latestReportForPme = latestCompletedReportByPme.get(String(appointment.pmeId))
         const resultLabels = { CONFORME: 'Conforme', CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Inspection à reprogrammer' }
-        return <article className="inspection-card" key={appointment.id}>
+        return <article
+          className={`inspection-card${String(selectedAppointmentId) === String(appointment.id) ? ' is-selected' : ''}`}
+          id={`inspection-appointment-${appointment.id}`}
+          key={appointment.id}
+        >
           <div className="inspection-card-heading">
             <div><span className="inspection-eyebrow">PME n° {pme?.numero || appointment.pmeId}</span>
               <h3>{pme?.nom || `PME n° ${appointment.pmeId}`}</h3>
+              <span className={`inspection-timeframe-label${localDateKey(appointment.scheduledAt) >= todayKey ? ' is-upcoming' : ' is-history'}`}>
+                {localDateKey(appointment.scheduledAt) >= todayKey ? 'Rendez-vous à venir' : 'Historique'}
+              </span>
               {canManageAssignedAppointments && <span className={`inspection-owner-label${String(appointment.inspectorId) === String(currentUserId) ? ' is-mine' : ''}`}>
                 {String(appointment.inspectorId) === String(currentUserId) ? 'Ma planification' : 'Autre inspecteur'}
               </span>}
@@ -4037,7 +4328,9 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
             <Tag s={{ label: INSPECTION_APPOINTMENT_LABELS[appointment.status] || appointment.status, cls: statusClass[appointment.status] || 'gris' }} />
           </div>
           <dl className="inspection-details">
-            <div><dt>Lieu</dt><dd>{appointment.location || pme?.adresse || 'Non renseigné'}{pme?.communes ? ` · ${pme.communes}` : ''}</dd></div>
+            <div><dt>Référence du dossier</dt><dd>{dossierReferences[String(appointment.pmeId)] || pme?.authorizationReference || pme?.numAut || `PME-${appointment.pmeId}`}</dd></div>
+            <div><dt>Adresse du site</dt><dd>{appointment.location || pme?.adresse || 'Non renseignée'}</dd></div>
+            <div><dt>Commune</dt><dd>{pme?.communes || 'Non renseignée'}</dd></div>
             <div><dt>Date prévue</dt><dd>{new Date(appointment.scheduledAt).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
             <div><dt>Inspecteur affecté</dt><dd>{appointment.inspectorName || 'Non renseigné'}</dd></div>
             {appointment.instructions && <div className="inspection-detail-wide"><dt>Instructions</dt><dd>{appointment.instructions}</dd></div>}
@@ -4079,6 +4372,7 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
             <strong>Informations de paiement</strong>
             <p>Aucun paiement n’est relié à ce rendez-vous dans le schéma actuel. Les données de commandes et paiements restent protégées par les permissions financières.</p>
           </section>}
+          {onOpenPme && <button className="btn sec" type="button" onClick={() => void onOpenPme(appointment.pmeId)}>Consulter le dossier PME</button>}
           {!report && canCreateInspection && (!canManageAssignedAppointments || appointment.inspectorId === currentUserId) && ['PLANIFIEE', 'VALIDEE', 'REPORTEE'].includes(appointment.status) && (
             pme?.authorizationStatus !== 'EN_ATTENTE_INSPECTION'
               ? <p className="inspection-inline-note">Le statut administratif actuel ne permet pas encore d’enregistrer un rapport.</p>
@@ -4112,7 +4406,8 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
           />
         </article>
       })}
-    </div> : <p className="inspection-empty">Aucune inspection dans cette catégorie.</p>)}
+    </div> : <p className="inspection-empty">Aucun rendez-vous ne correspond à ces filtres. Choisis « Historique complet » pour retrouver les rendez-vous passés.</p>}
+    </section>}
     <h3 className="inspection-history-heading">Historique des opérations</h3>
     {history.length ? <ul className="history-list">{history.map(event => <li key={event.id}>
       <strong>{{ PLANIFICATION: 'Inspection planifiée', MODIFICATION: 'Inspection modifiée', VALIDATION: 'Inspection validée', REALISATION: 'Inspection effectuée', REPORT: 'Inspection reportée', ANNULATION: 'Inspection annulée', REJET: 'Inspection rejetée' }[event.action] || 'Inspection mise à jour'}</strong>
