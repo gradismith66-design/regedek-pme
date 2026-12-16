@@ -3,6 +3,7 @@ import { supabase } from './supabase.js'
 import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
 import { getInspectionAgentName, isInspectionOnlyRole } from './inspectionAgents.js'
 import { shouldHideInspectionTab } from './staffExperience.js'
+import { isAdministrativeDossierReady } from './administrativeWorkflow.js'
 import { COMMUNES_KINSHASA, parseCommunes } from './communes.js'
 import {
   createAdministrativeReportSheets,
@@ -262,7 +263,7 @@ const toPme = (p) => ({
   authorizationSubmittedToDgAt: p.authorization_submitted_to_dg_at || '',
   verificationToken: p.authorization_verification_token, archivedAt: p.archived_at,
 })
-const toDocument = d => ({ id: d.id, pmeId: d.pme_id, name: d.document_name, required: d.is_required, status: d.status, path: d.storage_path, filename: d.original_filename, mime: d.mime_type, size: d.file_size, observations: d.observations, rejectionReason: d.rejection_reason, createdAt: d.created_at, updatedAt: d.updated_at })
+const toDocument = d => ({ id: d.id, pmeId: d.pme_id, name: d.document_name, required: d.is_required, status: d.status, path: d.storage_path, filename: d.original_filename, mime: d.mime_type, size: d.file_size, observations: d.observations, rejectionReason: d.rejection_reason, reviewedBy: d.reviewed_by, createdAt: d.created_at, updatedAt: d.updated_at })
 const toInspection = x => ({ id: x.id, pmeId: x.pme_id, appointmentId: x.appointment_id, result: x.result, observations: x.observations, date: x.inspection_date, visitedAt: x.visited_at, visitLatitude: x.visit_latitude, visitLongitude: x.visit_longitude, visitLocationStatus: x.visit_location_status, nonConformities: x.non_conformities, recommendations: x.recommendations, followUp: x.follow_up, inspectorId: x.inspector_id, inspectorName: x.inspector_name, createdAt: x.created_at })
 const toAppointment = x => ({ id: x.id, pmeId: x.pme_id, scheduledAt: x.scheduled_at, location: x.location, inspectorId: x.inspector_id, inspectorName: x.inspector_name, instructions: x.instructions, status: x.status, statusReason: x.status_reason || '', statusObservations: x.status_observations || '', validationReason: x.validation_reason || '', validatedAt: x.validated_at || null, validatedBy: x.validated_by || null, createdBy: x.created_by, updatedBy: x.updated_by, createdAt: x.created_at, updatedAt: x.updated_at })
 const toInspectionNotification = row => ({
@@ -3746,9 +3747,7 @@ function AuthorizationWorkflow({
   const [signerName, setSignerName] = useState(pme.authoritySignerName || '')
   const [signerTitle, setSignerTitle] = useState(pme.authoritySignerTitle || '')
   const [busy, setBusy] = useState(false)
-  const requiredDocuments = documents.filter(document => document.required)
-  const administrativeReady = ['DOSSIER_COMPLET', 'VALIDE_ADMINISTRATIVEMENT'].includes(pme.dossierStatus)
-    && requiredDocuments.every(document => document.status === 'VALIDE' && Boolean(document.path))
+  const administrativeReady = isAdministrativeDossierReady(pme.dossierStatus, documents)
   const completedAppointmentIds = new Set(appointments
     .filter(item => item.status === 'EFFECTUEE')
     .map(item => String(item.id)))
@@ -3809,7 +3808,7 @@ function AuthorizationWorkflow({
       <textarea rows="2" value={reason} onChange={event => setReason(event.target.value)} />
     </label>
     {pme.authorizationStatus === 'EN_ETUDE_ADMINISTRATIVE' && canManageAuthorization && <>
-      {!administrativeReady && <p className="metric-note">Pour continuer, marque le dossier complet et valide toutes les pièces obligatoires.</p>}
+      {!administrativeReady && <p className="metric-note">Pour continuer, marque le dossier complet et fais téléverser puis valider par un agent au moins une pièce obligatoire, ainsi que toutes les pièces requises.</p>}
       <button className="btn" type="button" disabled={busy || !administrativeReady || !reason.trim()} onClick={() => submitTransition('EN_ATTENTE_INSPECTION')}>
         Valider l'étude administrative et passer à l'inspection
       </button>
@@ -4785,6 +4784,7 @@ function DocumentManager({ documents, canManage, canUpload, canReview, canDelete
     {documents.length ? <div className="document-list">{documents.map(doc => <article className="document-item" key={doc.id}>
       <div><strong>{doc.name}</strong><span>{doc.required ? 'Obligatoire' : 'Facultatif'} · {doc.filename || 'Fichier non reçu'} · <Tag s={{ label: ({ MANQUANT: 'Manquant', EN_ATTENTE_DE_VERIFICATION: 'À vérifier', VALIDE: 'Validé', REJETE: 'Rejeté' })[doc.status] || doc.status, cls: ({ MANQUANT: 'rouge', EN_ATTENTE_DE_VERIFICATION: 'À vérifier', VALIDE: 'vert', REJETE: 'rouge' })[doc.status] || 'gris' }} /></span>
         {doc.observations && <small>Observation : {doc.observations}</small>}{doc.rejectionReason && <small>Motif du rejet : {doc.rejectionReason}</small>}
+        {doc.status === 'VALIDE' && !doc.reviewedBy && <small>La trace de validation doit être confirmée par un agent habilité.</small>}
         {previewUrls[doc.id] && <img className="document-preview" src={previewUrls[doc.id]} alt={`Aperçu de ${doc.filename || doc.name}`} />}
       </div>
       <div className="document-actions">
@@ -4795,7 +4795,7 @@ function DocumentManager({ documents, canManage, canUpload, canReview, canDelete
         }} /></label>}
         {doc.path && (doc.mime?.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(doc.filename || '')) && <button className="btn sec" onClick={() => preview(doc)}>{previewUrls[doc.id] ? 'Masquer l’aperçu' : 'Aperçu image'}</button>}
         {doc.path && <button className="btn sec" onClick={() => onOpen(doc)}>Consulter / télécharger</button>}
-        {canReview && doc.path && doc.status !== 'VALIDE' && <button className="btn" onClick={() => review(doc, 'VALIDE')}>Valider</button>}
+        {canReview && doc.path && (doc.status !== 'VALIDE' || !doc.reviewedBy) && <button className="btn" onClick={() => review(doc, 'VALIDE')}>Valider</button>}
         {canReview && doc.path && doc.status !== 'REJETE' && <button className="btn red" onClick={() => review(doc, 'REJETE')}>Rejeter</button>}
         {canManage && <button className="btn sec" onClick={() => { const observations = prompt('Observations du gestionnaire :', doc.observations || ''); if (observations !== null) onUpdate(doc, observations) }}>Observation</button>}
         {canDelete && <button className="btn sec" onClick={() => confirm('Supprimer ce document ?') && onDelete(doc)}>Supprimer</button>}
