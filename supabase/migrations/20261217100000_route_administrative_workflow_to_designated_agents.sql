@@ -95,8 +95,16 @@ as $$
       end
       when 'inspecteur' then array[
         'pme.read', 'document.read', 'inspection.read', 'inspection.create',
-        'inspection.attachments.manage'
-      ]::text[]
+        'inspection.attachments.manage', 'inspection.schedule.read',
+        'inspection.schedule.validate', 'inspection.schedule.reject',
+        'inspection.schedule.reschedule', 'inspection.schedule.manage_assigned',
+        'inspection.schedule.cancel'
+      ]::text[] || coalesce((
+        select array_agg(g.permission)
+        from private.staff_permission_grants g
+        where g.user_id = s.user_id
+          and g.permission = 'inspection.schedule.assign'
+      ), array[]::text[])
       when 'reader' then array[
         'pme.read', 'purchase.read', 'document.read', 'inspection.read', 'settings.read'
       ]::text[]
