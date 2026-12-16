@@ -1567,7 +1567,7 @@ export default function App() {
       : await supabase.from('pmes').insert(pmePayload(p)).select().single()
     if (result.error) { reportError(result.error); return false }
     const saved = toPme(result.data)
-    setPmes(current => p.id ? current.map(x => x.id === p.id ? saved : x) : [...current, saved]); setEdit(null); setNotice(p.id ? 'PME modifiée et enregistrée.' : 'PME enregistrée.'); return true
+    setPmes(current => p.id ? current.map(x => x.id === p.id ? saved : x) : [...current, saved]); setEdit(null); setNotice(p.id ? 'Informations de la PME modifiées et enregistrées directement.' : 'PME enregistrée.'); return true
   }
   const saveDossier = async (id, patch) => {
     const { data, error } = await supabase.from('pmes').update({
