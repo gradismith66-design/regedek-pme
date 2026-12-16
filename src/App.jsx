@@ -1879,8 +1879,13 @@ export default function App() {
       && canEditAssignedAppointments
       && String(appointment.inspectorId) === String(session.user.id),
     )
+    const supervisorAssignment = Boolean(
+      !appointment.id
+      && role === 'inspecteur'
+      && canAssignInspectionAppointments,
+    )
     if (!permissionsVerified || !canAccessInspections
-      || (!appointment.id && !canScheduleInspections)
+      || (!appointment.id && !canScheduleInspections && !supervisorAssignment)
       || (appointment.id && !canUpdateInspections && !assignedInspectorEdit)) {
       reportError(new Error('Votre session ne dispose pas des autorisations nécessaires pour enregistrer ce rendez-vous.'))
       return false
@@ -3555,7 +3560,10 @@ function InspectorWorkspace({
               </div>
             </div>
             <dl className="inspector-account-details">
-              <div><dt>Rôle</dt><dd><Tag s={{ label: 'Agent inspecteur', cls: 'bleu-fonce' }} /></dd></div>
+              <div><dt>Rôle</dt><dd><Tag s={{
+                label: canAssignInspectionAppointments ? 'Superviseur des inspecteurs' : 'Agent inspecteur',
+                cls: 'bleu-fonce',
+              }} /></dd></div>
               <div><dt>État de session</dt><dd><span className={`inspector-connection-state${networkAvailable ? ' is-online' : ''}`}><i />{networkAvailable ? 'Connecté' : 'Hors connexion'}</span></dd></div>
               <div><dt>Vérification des accès</dt><dd>{permissionsVerified ? 'Autorisations confirmées' : 'Vérification en cours'}</dd></div>
             </dl>
