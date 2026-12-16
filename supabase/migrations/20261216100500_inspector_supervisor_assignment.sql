@@ -8,10 +8,21 @@ do $$
 declare
   missing_emails text;
 begin
+  if not exists (
+    select 1
+    from public.staff_profiles s
+    join auth.users u on u.id = s.user_id
+    where s.role = 'inspecteur'
+      and lower(u.email) = 'moyelac@gmail.com'
+      and u.deleted_at is null
+      and (u.banned_until is null or u.banned_until <= now())
+  ) then
+    raise exception 'Le compte inspecteur moyelac@gmail.com doit exister et être actif avant de lui attribuer la supervision.';
+  end if;
+
   select string_agg(requested.email, ', ')
   into missing_emails
   from (values
-    ('moyelac@gmail.com'),
     ('iyelimambe@gmail.com'),
     ('christianlokofo@gmail.com'),
     ('bembodieudonne01@gmail.com')
@@ -24,7 +35,7 @@ begin
       and (u.banned_until is null or u.banned_until <= now())
   );
   if missing_emails is not null then
-    raise exception 'Comptes Auth absents ou inactifs pour la coordination des inspections : %', missing_emails;
+    raise notice 'Inspecteurs non encore provisionnés dans Supabase Auth (ils pourront être ajoutés après leur invitation) : %', missing_emails;
   end if;
 end
 $$;
