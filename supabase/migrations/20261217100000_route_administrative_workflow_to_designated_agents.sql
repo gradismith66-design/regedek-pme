@@ -7,20 +7,35 @@ begin
   select array_agg(expected.email order by expected.email)
   into missing_accounts
   from (values
-    ('papyfataki500@gmail.com', 'agent'),
-    ('franckbienvenulubaki@gmail.com', 'agent'),
-    ('adolphesese4@gmail.com', 'custom')
-  ) as expected(email, role)
-  left join auth.users u on lower(u.email) = expected.email
-  left join public.staff_profiles s on s.user_id = u.id and s.role = expected.role
-  where s.user_id is null;
+    ('papyfataki500@gmail.com'),
+    ('franckbienvenulubaki@gmail.com'),
+    ('adolphesese4@gmail.com')
+  ) as expected(email)
+  where not exists (
+    select 1 from auth.users u where lower(u.email) = expected.email
+  );
 
   if coalesce(cardinality(missing_accounts), 0) > 0 then
-    raise exception 'Comptes ou rôles des agents administratifs absents ou incorrects : %',
+    raise exception 'Comptes Auth absents pour les agents administratifs : %',
       array_to_string(missing_accounts, ', ');
   end if;
 end
 $$;
+
+insert into public.staff_profiles(user_id, role)
+select u.id,
+       case lower(u.email)
+         when 'adolphesese4@gmail.com' then 'custom'
+         else 'agent'
+       end
+from auth.users u
+where lower(u.email) in (
+  'papyfataki500@gmail.com',
+  'franckbienvenulubaki@gmail.com',
+  'adolphesese4@gmail.com'
+)
+on conflict (user_id) do update
+set role = excluded.role;
 
 create or replace function private.is_designated_admin_workflow_agent(p_user_id uuid)
 returns boolean
