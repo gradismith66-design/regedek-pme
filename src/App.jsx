@@ -3,7 +3,7 @@ import { supabase } from './supabase.js'
 import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
 import { getInspectionAgentName, isInspectionOnlyRole } from './inspectionAgents.js'
 import { shouldHideInspectionTab } from './staffExperience.js'
-import { isAdministrativeDossierReady } from './administrativeWorkflow.js'
+import { getAdministrativeDossierIssues } from './administrativeWorkflow.js'
 import { COMMUNES_KINSHASA, parseCommunes } from './communes.js'
 import {
   createAdministrativeReportSheets,
@@ -1612,18 +1612,27 @@ export default function App() {
       reportError(new Error('Une connexion vérifiée est requise pour faire progresser le circuit réglementaire.'))
       return false
     }
-    const { data, error } = await supabase.rpc('transition_pme_authorization', {
-      p_pme_id: id,
-      p_new_status: status,
-      p_reason: normalize(reason),
-      p_authorization_reference: details.reference || null,
-      p_issue_date: details.issueDate || null,
-      p_expiry_date: details.expiryDate || null,
-      p_signer_name: details.signerName || null,
-      p_signer_title: details.signerTitle || null,
-      p_observations: details.observations || null,
-      p_non_compliance_reason: details.nonComplianceReason || null,
-    })
+    let result
+    try {
+      result = await supabase.rpc('transition_pme_authorization', {
+        p_pme_id: id,
+        p_new_status: status,
+        p_reason: normalize(reason),
+        p_authorization_reference: details.reference || null,
+        p_issue_date: details.issueDate || null,
+        p_expiry_date: details.expiryDate || null,
+        p_signer_name: details.signerName || null,
+        p_signer_title: details.signerTitle || null,
+        p_observations: details.observations || null,
+        p_non_compliance_reason: details.nonComplianceReason || null,
+      })
+    } catch (requestError) {
+      reportError(requestError instanceof Error
+        ? requestError
+        : new Error('La connexion au serveur a échoué pendant la transition.'))
+      return false
+    }
+    const { data, error } = result
     if (error) { reportError(error); return false }
     const savedRow = Array.isArray(data) ? data[0] : data
     if (!savedRow) {
@@ -3783,7 +3792,8 @@ function AuthorizationWorkflow({
   const [signerName, setSignerName] = useState(pme.authoritySignerName || '')
   const [signerTitle, setSignerTitle] = useState(pme.authoritySignerTitle || '')
   const [busy, setBusy] = useState(false)
-  const administrativeReady = isAdministrativeDossierReady(pme.dossierStatus, documents)
+  const administrativeIssues = getAdministrativeDossierIssues(pme.dossierStatus, documents)
+  const administrativeReady = administrativeIssues.length === 0
   const completedAppointmentIds = new Set(appointments
     .filter(item => item.status === 'EFFECTUEE')
     .map(item => String(item.id)))
@@ -3844,7 +3854,10 @@ function AuthorizationWorkflow({
       <textarea rows="2" value={reason} onChange={event => setReason(event.target.value)} />
     </label>
     {pme.authorizationStatus === 'EN_ETUDE_ADMINISTRATIVE' && canManageAuthorization && <>
-      {!administrativeReady && <p className="metric-note">Pour continuer, marque le dossier complet et fais téléverser puis valider par un agent au moins une pièce obligatoire, ainsi que toutes les pièces requises.</p>}
+      {administrativeIssues.length > 0 && <div className="metric-note" role="status">
+        <p>La validation est bloquée pour les raisons suivantes :</p>
+        <ul>{administrativeIssues.map(issue => <li key={issue}>{issue}</li>)}</ul>
+      </div>}
       <button className="btn" type="button" disabled={busy || !administrativeReady || !reason.trim()} onClick={() => submitTransition('EN_ATTENTE_INSPECTION')}>
         Valider l'étude administrative et passer à l'inspection
       </button>
