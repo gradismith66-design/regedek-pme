@@ -1574,9 +1574,25 @@ export default function App() {
       dossier_status: patch.status, dossier_observations: patch.observations,
     }).eq('id', id).select().single()
     if (error) { reportError(error); return false }
-    setPmes(current => current.map(p => p.id === id ? toPme(data) : p))
-    const history = await fetchAll('pme_dossier_history', 'created_at', false)
-    setDossierHistory(history.map(toHistory)); setNotice('Statut du dossier enregistré.'); return true
+    const { data: currentRow, error: refreshError } = await supabase.from('pmes')
+      .select('*').eq('id', id).maybeSingle()
+    if (refreshError) {
+      reportError(new Error(`Dossier enregistré, mais son statut final n’a pas pu être rechargé : ${refreshError.message}`))
+      return true
+    }
+    const savedPme = currentRow ? toPme(currentRow) : toPme(data)
+    setPmes(current => current.map(pme => pme.id === id ? savedPme : pme))
+    try {
+      const history = await fetchAll('pme_dossier_history', 'created_at', false)
+      setDossierHistory(history.map(toHistory))
+    } catch (historyError) {
+      reportError(new Error(`Dossier enregistré, mais l’historique n’a pas pu être rechargé : ${historyError.message}`))
+      return true
+    }
+    setNotice(savedPme.authorizationStatus === 'EN_ATTENTE_INSPECTION'
+      ? 'Dossier complet : la PME passe automatiquement en attente d’inspection.'
+      : 'Statut du dossier enregistré.')
+    return true
   }
   const saveAuthorization = async (id, patch) => {
     const { data, error } = await supabase.from('pmes').update({
@@ -1710,7 +1726,27 @@ export default function App() {
     const { data, error } = await supabase.from('pme_documents').update({ status, rejection_reason: reason, reviewed_by: session.user.id }).eq('id', doc.id).select().single()
     if (error) { reportError(error); return }
     setDocuments(current => current.map(d => d.id === doc.id ? toDocument(data) : d))
-    const history = await fetchAll('pme_dossier_history', 'created_at', false); setDossierHistory(history.map(toHistory))
+    setNotice('Pièce vérifiée et enregistrée.')
+    const [pmeRefresh, dossierHistoryRefresh, authorizationHistoryRefresh] = await Promise.allSettled([
+      supabase.from('pmes').select('*').eq('id', doc.pmeId).maybeSingle(),
+      fetchAll('pme_dossier_history', 'created_at', false),
+      fetchAll('pme_authorization_history', 'created_at', false),
+    ])
+    if (pmeRefresh.status === 'rejected') reportError(pmeRefresh.reason)
+    else if (pmeRefresh.value.error) reportError(pmeRefresh.value.error)
+    else if (pmeRefresh.value.data) {
+      const savedPme = toPme(pmeRefresh.value.data)
+      setPmes(current => current.map(pme => pme.id === savedPme.id ? savedPme : pme))
+    }
+    if (dossierHistoryRefresh.status === 'rejected') reportError(dossierHistoryRefresh.reason)
+    else setDossierHistory(dossierHistoryRefresh.value.map(toHistory))
+    if (authorizationHistoryRefresh.status === 'rejected') reportError(authorizationHistoryRefresh.reason)
+    else setAuthorizationHistory(authorizationHistoryRefresh.value.map(toHistory))
+    if (pmeRefresh.status === 'fulfilled'
+        && !pmeRefresh.value.error
+        && pmeRefresh.value.data?.authorization_status === 'EN_ATTENTE_INSPECTION') {
+      setNotice(`Pièce validée. ${pmeRefresh.value.data.nom} passe automatiquement en attente d’inspection.`)
+    }
   }
   const updateDocumentObservations = async (doc, observations) => {
     const { data, error } = await supabase.from('pme_documents').update({ observations }).eq('id', doc.id).select().single()
@@ -3892,6 +3928,7 @@ function DossierEditor({ pme, onSave }) {
   const submit = async e => { e.preventDefault(); setBusy(true); await onSave({ status, observations }); setBusy(false) }
   return <form className="admin-editor" onSubmit={submit}>
     <h3>Modifier le statut du dossier</h3>
+    <p className="metric-note">Quand le dossier est déclaré complet et que toutes les pièces obligatoires ont été validées, le statut passe automatiquement en attente d’inspection.</p>
     <div className="grid">
       <div className="full"><label>Statut documentaire</label><select value={status} onChange={e => setStatus(e.target.value)}>{DOSSIER_STATUSES.map(s => <option key={s} value={s}>{DOSSIER_LABELS[s]}</option>)}</select></div>
       <div className="full"><label>Observations administratives</label><textarea rows="3" value={observations} onChange={e => setObservations(e.target.value)} /></div>
