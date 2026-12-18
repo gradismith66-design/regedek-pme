@@ -47,8 +47,8 @@ describe('coordination du tableau de bord inspecteur', () => {
 
   it('filtre les rendez-vous par référence, localisation, statut et inspecteur sans doublons', () => {
     const appointments = [
-      { id: 1, pmeId: 7, scheduledAt: '2026-12-16T08:00:00Z', location: 'Site A', inspectorName: 'Moelaka', inspectorId: 'm', status: 'PLANIFIEE' },
-      { id: 1, pmeId: 7, scheduledAt: '2026-12-16T08:00:00Z', location: 'Site A', inspectorName: 'Moelaka', inspectorId: 'm', status: 'PLANIFIEE' },
+      { id: 1, pmeId: 7, scheduledAt: '2026-12-16T08:00:00Z', location: 'Site A', inspectorName: 'IYELI MAMBE JUNOIR', inspectorId: 'm', status: 'PLANIFIEE' },
+      { id: 1, pmeId: 7, scheduledAt: '2026-12-16T08:00:00Z', location: 'Site A', inspectorName: 'IYELI MAMBE JUNOIR', inspectorId: 'm', status: 'PLANIFIEE' },
       { id: 2, pmeId: 8, scheduledAt: '2026-12-17T08:00:00Z', location: 'Site B', inspectorName: 'Bembo', inspectorId: 'b', status: 'VALIDEE' },
     ]
     const options = {
@@ -65,6 +65,13 @@ describe('coordination du tableau de bord inspecteur', () => {
     }
 
     expect(filterInspectorAppointments(appointments, options).map(appointment => appointment.id)).toEqual([1])
+    expect(filterInspectorAppointments(appointments, {
+      ...options,
+      inspectorId: 'IYELI MAMBE JUNIOR',
+      search: '',
+      commune: '',
+      status: 'TOUS',
+    }).map(appointment => appointment.id)).toEqual([1])
   })
 
   it('calcule les périodes de la semaine et du mois dans le fuseau de Kinshasa', () => {

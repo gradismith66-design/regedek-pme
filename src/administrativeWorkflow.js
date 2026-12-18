@@ -1,3 +1,7 @@
+export function isAdministrativeDocumentVerified(document) {
+  return document.status === 'VALIDE' && Boolean(document.path) && Boolean(document.reviewedBy)
+}
+
 export function isAdministrativeDossierReady(dossierStatus, documents) {
   return getAdministrativeDossierIssues(dossierStatus, documents).length === 0
 }

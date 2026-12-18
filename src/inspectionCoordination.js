@@ -1,3 +1,5 @@
+import { getInspectionAgentName } from './inspectionAgents.js'
+
 const PENDING_AUTHORIZATION = 'EN_ATTENTE_INSPECTION'
 const SCHEDULED_APPOINTMENT_STATUSES = new Set(['PLANIFIEE', 'VALIDEE', 'REPORTEE'])
 
@@ -70,7 +72,9 @@ export function filterInspectorAppointments(appointments, {
         && (!from || appointmentDate >= from)
         && (!to || appointmentDate <= to)
         && (status === 'TOUS' || appointment.status === status)
-        && (!inspectorId || String(appointment.inspectorId || '') === inspectorId)
+        && (!inspectorId
+          || String(appointment.inspectorId || '') === inspectorId
+          || getInspectionAgentName({ display_name: appointment.inspectorName }) === inspectorId)
     })
 }
 

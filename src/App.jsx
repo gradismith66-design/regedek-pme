@@ -1,9 +1,12 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './supabase.js'
 import { AUTH_LABELS, AUTH_STATUSES, DOSSIER_LABELS, DOSSIER_STATUSES, statutExp, statutActivite } from './status.js'
-import { getInspectionAgentName, isInspectionOnlyRole } from './inspectionAgents.js'
+import { getInspectionAgentName, INSPECTION_AGENT_NAMES, isInspectionOnlyRole } from './inspectionAgents.js'
 import { shouldHideInspectionTab } from './staffExperience.js'
-import { getAdministrativeDossierIssues } from './administrativeWorkflow.js'
+import {
+  getAdministrativeDossierIssues,
+  isAdministrativeDocumentVerified,
+} from './administrativeWorkflow.js'
 import { COMMUNES_KINSHASA, parseCommunes } from './communes.js'
 import {
   createAdministrativeReportSheets,
@@ -28,11 +31,18 @@ import {
   getLatestInspectionAppointment,
 } from './inspectionCoordination.js'
 import {
+  getDashboardActivityDateRange,
+  getDashboardAuthorizationStatus,
+  DOCUMENT_STATUS_CATEGORIES,
+  getDocumentStatusCounts,
   DOSSIER_DASHBOARD_CATEGORIES,
   getDossierDashboardCounts,
   getRegulatoryDashboardCounts,
+  isUnclassifiedDossierStatus,
   matchesDossierDashboardCategory,
   REGULATORY_DASHBOARD_CATEGORIES,
+  UNCLASSIFIED_AUTHORIZATION_STATUS,
+  UNCLASSIFIED_DOSSIER_STATUS,
 } from './dashboard.logic.js'
 const TerrainApp = lazy(() => import('./Terrain.jsx'))
 const BagSales = lazy(() => import('./BagSales.jsx'))
@@ -243,9 +253,15 @@ const todayKinshasa = () => {
 }
 const isAuthorizationExpired = (status, expiry) => status === 'EXPIRE'
   || (status === 'AUTORISE' && Boolean(expiry) && expiry < todayKinshasa())
-const authTag = (status, expiry) => status === 'AUTORISE' && expiry && expiry < todayKinshasa()
-  ? { label: 'Expiré', cls: 'rouge' }
-  : ({ label: AUTH_LABELS[status] || AUTH_LABELS.EN_ETUDE_ADMINISTRATIVE, cls: AUTH_COLORS[status] || 'bleu' })
+const authTag = (status, expiry) => {
+  const resolvedStatus = getDashboardAuthorizationStatus({
+    authorizationStatus: status,
+    authorizationExpiryDate: expiry,
+  }, todayKinshasa())
+  return resolvedStatus === UNCLASSIFIED_AUTHORIZATION_STATUS
+    ? { label: 'Statut réglementaire à vérifier', cls: 'gris' }
+    : { label: AUTH_LABELS[resolvedStatus], cls: AUTH_COLORS[resolvedStatus] || 'bleu' }
+}
 const VIDE = { nom: '', type: 'MENAGE', numAut: '', dateAut: '', expAut: '', dateAgr: '', expAgr: '', contact: '', tel: '', email: '', adresse: '', communes: '', quartiers: '', statutJuridique: '', source: 'saisie manuelle', note: '', dossierStatus: 'DOSSIER_NON_SOUMIS', dossierObservations: '', authorizationStatus: 'EN_ETUDE_ADMINISTRATIVE', authorizationReference: '', authorizationIssueDate: '', authorizationExpiryDate: '', authorizationObservations: '', nonComplianceReason: '', authorizationChangeReason: '', authoritySignerName: '', authoritySignerTitle: '' }
 
 const toPme = (p) => ({
@@ -447,9 +463,10 @@ function DashboardStatSection({ title, cards, chart, note }) {
   </section>
 }
 
-function DashboardPrioritySection({ title, cards, className = '' }) {
+function DashboardPrioritySection({ title, cards, className = '', note }) {
   return <section className={`dashboard-priority-section ${className}`}>
     <h2>{title}</h2>
+    {note && <p className="metric-note">{note}</p>}
     <div className="dashboard-priority-cards">
       {cards.map(card => <button
         className={`dashboard-priority-card ${card.tone}`}
@@ -1039,6 +1056,14 @@ export default function App() {
       return
     }
     setFAuthorizationStatus(status)
+    if (status === UNCLASSIFIED_AUTHORIZATION_STATUS) {
+      authorizationQueryRequest.current += 1
+      setAuthorizationQueryStatus('')
+      setAuthorizationFilterIds([])
+      setAuthorizationFilterCount(0)
+      setAuthorizationFilterLoading(false)
+      return
+    }
     void loadAuthorizationStatusFilter(status)
   }
 
@@ -1255,35 +1280,45 @@ export default function App() {
     if (isTerrainRoute || !['dash', 'summary'].includes(tab) || !session?.user?.id || !role) return
     let active = true
     let refreshInProgress = false
+    let refreshRequested = false
     let refreshTimer
     const refresh = async () => {
-      if (!active || document.visibilityState !== 'visible' || refreshInProgress) return
+      if (!active || document.visibilityState !== 'visible') return
+      if (refreshInProgress) {
+        refreshRequested = true
+        return
+      }
       refreshInProgress = true
       try {
-        const [pmeRows, purchaseRows, documentRows] = await Promise.all([
-          fetchAll('pmes', 'id'),
-          fetchAll('achats', 'date', false),
-          fetchAll('pme_documents', 'created_at', false),
-        ])
-        if (!active) return
-        const allPmes = pmeRows.map(toPme)
-        setPmes(allPmes.filter(pme => !pme.archivedAt))
-        setArchivedPmes(allPmes.filter(pme => pme.archivedAt))
-        setAchats(purchaseRows.map(toAchat))
-        setDocuments(documentRows.map(toDocument))
-      } catch (error) {
-        if (active) reportError(error)
+        do {
+          refreshRequested = false
+          try {
+            const [pmeRows, purchaseRows, documentRows] = await Promise.all([
+              fetchAll('pmes', 'id'),
+              fetchAll('achats', 'date', false),
+              fetchAll('pme_documents', 'created_at', false),
+            ])
+            if (!active) return
+            const allPmes = pmeRows.map(toPme)
+            setPmes(allPmes.filter(pme => !pme.archivedAt))
+            setArchivedPmes(allPmes.filter(pme => pme.archivedAt))
+            setAchats(purchaseRows.map(toAchat))
+            setDocuments(documentRows.map(toDocument))
+            if (moratoriaAvailable) {
+              try {
+                const moratoriaRows = sortMoratoriaLatestFirst((await fetchAll('pme_moratoria', 'created_at', false)).map(toMoratorium))
+                if (active) setMoratoria(moratoriaRows)
+              } catch (error) {
+                if (active && isMissingSchemaTable(error, 'pme_moratoria')) setMoratoriaAvailable(false)
+                else if (active) reportError(error)
+              }
+            }
+          } catch (error) {
+            if (active) reportError(error)
+          }
+        } while (active && refreshRequested && document.visibilityState === 'visible')
       } finally {
         refreshInProgress = false
-      }
-
-      if (!active || !moratoriaAvailable) return
-      try {
-        const rows = sortMoratoriaLatestFirst((await fetchAll('pme_moratoria', 'created_at', false)).map(toMoratorium))
-        if (active) setMoratoria(rows)
-      } catch (error) {
-        if (active && isMissingSchemaTable(error, 'pme_moratoria')) setMoratoriaAvailable(false)
-        else if (active) reportError(error)
       }
     }
     const scheduleRefresh = () => {
@@ -1295,7 +1330,8 @@ export default function App() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'achats' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pme_documents' }, scheduleRefresh)
       .subscribe(status => {
-        if (active && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
+        if (active && status === 'SUBSCRIBED') scheduleRefresh()
+        else if (active && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
           setNotice('La mise à jour instantanée du tableau de bord est indisponible. L’actualisation périodique reste active.')
         }
       })
@@ -1433,14 +1469,23 @@ export default function App() {
     ),
   })).filter(series => validatedPurchases.some(purchase => getPurchaseAmounts(purchase)[series.currency === 'CDF' ? 'cdf' : 'usd'] != null))
   const dashboardActivityTrend = aggregateBuckets(dashboardActivities, dashboardBuckets, dashboardPeriod, activity => activity.created_at)
-  const dashboardActivityByStaff = Object.entries(dashboardActivities.reduce((totals, activity) => {
+  const activityTotalsByStaff = Object.entries(dashboardActivities.reduce((totals, activity) => {
     const key = bucketKeyFor(activity.created_at, dashboardPeriod)
     if (dashboardBuckets.some(bucket => bucket.key === key)) {
       const name = activity.actor_name || 'Nom non renseigné'
       totals[name] = (totals[name] || 0) + 1
     }
     return totals
-  }, {})).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value).slice(0, 8)
+  }, {})).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value)
+  const dashboardActivityByStaff = activityTotalsByStaff.length <= 8
+    ? activityTotalsByStaff
+    : [
+      ...activityTotalsByStaff.slice(0, 7),
+      {
+        label: `Autres (${activityTotalsByStaff.length - 7})`,
+        value: activityTotalsByStaff.slice(7).reduce((sum, item) => sum + item.value, 0),
+      },
+    ]
   const dashboardPurchaseTotals = ['CDF', 'USD'].map(currency => ({
     currency,
     amount: validatedPurchases.reduce((sum, purchase) => sum + (getPurchaseAmounts(purchase)[currency === 'CDF' ? 'cdf' : 'usd'] || 0), 0),
@@ -1500,7 +1545,8 @@ export default function App() {
         while (true) {
           const { data, error } = await supabase.from('staff_activity_log')
             .select('id, created_at, actor_name')
-            .gte('created_at', new Date(new Date(`${dashboardBuckets[0].key}T00:00:00.000Z`).getTime() - 60 * 60 * 1000).toISOString())
+            .gte('created_at', getDashboardActivityDateRange(dashboardPeriod, dashboardBuckets).from)
+            .lt('created_at', getDashboardActivityDateRange(dashboardPeriod, dashboardBuckets).to)
             .order('created_at', { ascending: true })
             .range(offset, offset + 499)
           if (error) throw error
@@ -1532,6 +1578,15 @@ export default function App() {
     return { asked: current.filter(d => d.required).length, received: current.filter(d => Boolean(d.path)).length, approved: current.filter(d => d.status === 'VALIDE').length, pending: current.filter(d => d.status === 'EN_ATTENTE_DE_VERIFICATION').length, missing: current.filter(d => d.required && ['MANQUANT', 'REJETE'].includes(d.status)).length }
   }
   const dossierTrackingCounts = useMemo(() => getDossierDashboardCounts(rows, documents), [rows, documents])
+  const activePmeIds = useMemo(() => new Set(rows.map(pme => String(pme.id))), [rows])
+  const activePmeDocuments = useMemo(
+    () => documents.filter(document => activePmeIds.has(String(document.pmeId))),
+    [documents, activePmeIds],
+  )
+  const documentStatusCounts = useMemo(
+    () => getDocumentStatusCounts(activePmeDocuments),
+    [activePmeDocuments],
+  )
   const regulatoryTrackingCounts = useMemo(
     () => getRegulatoryDashboardCounts(rows, moratoriumToday),
     [rows, moratoriumToday],
@@ -1546,11 +1601,15 @@ export default function App() {
     (!fRegisteredTo || String(r.createdAt || '').slice(0, 10) <= fRegisteredTo) &&
     (!fStatAut || r.sAut.label === fStatAut) &&
     (!fStatMin || r.sAgr.label === fStatMin) &&
-    (!fDossierStatus || r.dossierStatus === fDossierStatus) &&
+    (!fDossierStatus || (fDossierStatus === UNCLASSIFIED_DOSSIER_STATUS
+      ? isUnclassifiedDossierStatus(r.dossierStatus)
+      : r.dossierStatus === fDossierStatus)) &&
     (!fAuthorizationStatus || (
-      authorizationQueryStatus === fAuthorizationStatus
-      && authorizationFilterIds.includes(r.id)
-      && matchesAdministrativeAuthorizationStatus(r, fAuthorizationStatus, todayKinshasa())
+      fAuthorizationStatus === UNCLASSIFIED_AUTHORIZATION_STATUS
+        ? getDashboardAuthorizationStatus(r, todayKinshasa()) === UNCLASSIFIED_AUTHORIZATION_STATUS
+        : authorizationQueryStatus === fAuthorizationStatus
+          && authorizationFilterIds.includes(r.id)
+          && matchesAdministrativeAuthorizationStatus(r, fAuthorizationStatus, todayKinshasa())
     )) &&
     (!fYear || r.year === fYear) &&
     (!fTransaction || r.transaction === fTransaction) &&
@@ -2332,7 +2391,7 @@ export default function App() {
     key={session.user.id}
     session={session}
     role={role}
-    inspectorName={session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email}
+    inspectorName={getInspectionAgentName({ email: session.user.email, display_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name })}
     permissions={permissions}
     permissionsVerified={permissionsVerified}
     canReadInspections={permissionsVerified && canReadInspections}
@@ -2596,38 +2655,53 @@ export default function App() {
   }
 
   const dossierDashboardCards = [
-    { label: 'PME suivies', value: rows.length, onClick: () => goDossier('') },
-    ...DOSSIER_STATUSES.map(status => ({
-      label: DOSSIER_LABELS[status],
-      value: count(row => row.dossierStatus === status),
-      onClick: () => goDossier(status),
+    { label: 'Dossiers total', value: dossierTrackingCounts.total, onClick: () => goDossier('') },
+    ...Object.entries(DOSSIER_DASHBOARD_CATEGORIES).map(([category, label]) => ({
+      category,
+      label,
+      value: dossierTrackingCounts[category],
+      onClick: () => goDossierCategory(category),
+    })),
+  ]
+  const documentStatusDashboardCards = [
+    ...DOCUMENT_STATUS_CATEGORIES.map(({ status, label }) => ({
+      label,
+      value: documentStatusCounts[status],
     })),
   ]
   const documentDashboardCards = [
-    { label: 'Documents demandés', value: documents.filter(doc => doc.required).length, onClick: showIncomplete },
-    { label: 'Documents reçus', value: documents.filter(doc => Boolean(doc.path)).length, onClick: showIncomplete },
-    { label: 'Documents validés', value: documents.filter(doc => doc.status === 'VALIDE').length, onClick: showIncomplete },
-    { label: 'Manquants ou rejetés', value: documents.filter(doc => doc.required && ['MANQUANT', 'REJETE'].includes(doc.status)).length, onClick: showIncomplete },
-    { label: 'En attente de vérification', value: documents.filter(doc => doc.status === 'EN_ATTENTE_DE_VERIFICATION').length, onClick: showIncomplete },
+    { label: 'Documents demandés', value: activePmeDocuments.filter(doc => doc.required).length, onClick: showIncomplete },
+    { label: 'Documents reçus', value: activePmeDocuments.filter(doc => Boolean(doc.path)).length, onClick: showIncomplete },
+    { label: 'Documents validés avec fichier et trace de contrôle', value: activePmeDocuments.filter(isAdministrativeDocumentVerified).length, onClick: showIncomplete },
+    { label: 'Pièces obligatoires à régulariser', value: activePmeDocuments.filter(doc => doc.required && !isAdministrativeDocumentVerified(doc)).length, onClick: showIncomplete },
+    { label: 'En attente de vérification', value: activePmeDocuments.filter(doc => doc.status === 'EN_ATTENTE_DE_VERIFICATION').length, onClick: showIncomplete },
   ]
-  const authorizationDashboardCards = AUTH_STATUSES.map(status => ({
+  const authorizationDashboardCards = AUTH_STATUSES.filter(status => status !== 'NON_CONFORME').map(status => ({
     label: AUTH_LABELS[status],
-    value: count(row => authTag(row.authorizationStatus, row.authorizationExpiryDate).label === AUTH_LABELS[status]),
+    value: count(row => getDashboardAuthorizationStatus(row, moratoriumToday) === status),
     onClick: () => goAuthorization(status),
   }))
+  authorizationDashboardCards.push({
+    label: 'Statut réglementaire à vérifier',
+    value: regulatoryTrackingCounts[UNCLASSIFIED_AUTHORIZATION_STATUS],
+    onClick: () => goAuthorization(UNCLASSIFIED_AUTHORIZATION_STATUS),
+  })
   const regulatoryDashboardCards = REGULATORY_DASHBOARD_CATEGORIES.map((card, index) => ({
     ...card,
-    tone: ['tone-red', 'tone-blue', 'tone-orange', 'tone-purple', 'tone-green', 'tone-red'][index],
+    tone: ['tone-red', 'tone-blue', 'tone-orange', 'tone-purple', 'tone-green', 'tone-blue'][index],
     value: regulatoryTrackingCounts[card.status],
     onClick: () => goAuthorization(card.status),
   }))
-  const dossierTrackingCards = Object.entries(DOSSIER_DASHBOARD_CATEGORIES).map(([category, label], index) => ({
-    category,
-    label,
-    value: dossierTrackingCounts[category],
-    tone: ['tone-blue', 'tone-orange', 'tone-green'][index],
-    onClick: () => goDossierCategory(category),
-  }))
+  const dossierTrackingCards = [
+    { label: 'Dossiers total', value: dossierTrackingCounts.total, tone: 'tone-blue', onClick: () => goDossier('') },
+    ...Object.entries(DOSSIER_DASHBOARD_CATEGORIES).map(([category, label], index) => ({
+      category,
+      label,
+      value: dossierTrackingCounts[category],
+      tone: ['tone-green', 'tone-orange'][index],
+      onClick: () => goDossierCategory(category),
+    })),
+  ]
   const historicalAuthorizationCards = [
     { label: 'Dossiers PME suivis', value: rows.length, onClick: () => go('') },
     ...['Valide', 'Expiré', 'À renouveler', 'Non renseigné', 'À vérifier'].map(status => ({
@@ -2643,7 +2717,9 @@ export default function App() {
   }))
   const qualityDashboardCards = [{
     label: 'Dossiers incomplets ou dates à vérifier',
-    value: count(row => row.isIncomplete || row.sAut.label === 'À vérifier' || row.sAgr.label === 'À vérifier'),
+    value: count(row => matchesDossierDashboardCategory(row, documents, 'incomplete')
+      || isUnclassifiedDossierStatus(row.dossierStatus)
+      || row.sAut.label === 'À vérifier' || row.sAgr.label === 'À vérifier'),
     onClick: showIncomplete,
   }]
   const purchaseDashboardCards = [
@@ -2728,11 +2804,13 @@ export default function App() {
           title="Situation réglementaire REGEDEK"
           className="regulatory-priority"
           cards={regulatoryDashboardCards}
+          note={`Répartition des statuts réglementaires affichés : ${authorizationDashboardCards.reduce((sum, card) => sum + card.value, 0)} PME actives.`}
         />
         <DashboardPrioritySection
           title="Suivi administratif des dossiers des PME"
           className="dossier-priority"
           cards={dossierTrackingCards}
+          note={`Dossiers total : ${dossierTrackingCounts.total} = ${dossierTrackingCounts.complete} complets + ${dossierTrackingCounts.incomplete} incomplets. Tout dossier qui ne remplit pas les critères de complétude est compté comme incomplet.`}
         />
         <section className="dashboard-visualizations">
           <div className="dashboard-visualizations-heading">
@@ -2751,14 +2829,19 @@ export default function App() {
               data={regulatoryDashboardCards.map(card => ({ label: card.label, value: card.value }))}
             />
             <HorizontalBarChart
-              title="Dossiers par statut administratif"
-              data={DOSSIER_STATUSES.map(status => ({
-                label: DOSSIER_LABELS[status],
-                value: count(row => row.dossierStatus === status),
-              }))}
+              title="Dossiers complets et incomplets"
+              data={dossierDashboardCards.slice(1).map(card => ({ label: card.label, value: card.value }))}
             />
-            <TrendBarChart title="Évolution des enregistrements PME" data={dashboardPmeTrend} />
-            <TrendBarChart title="Évolution du nombre d’achats" data={dashboardPurchaseTrend} />
+            <TrendBarChart
+              title="Évolution des enregistrements PME"
+              data={dashboardPmeTrend}
+              note="Cette série inclut les PME actives et archivées; les répartitions de statut portent sur le registre actif."
+            />
+            <TrendBarChart
+              title="Évolution du nombre d’achats"
+              data={dashboardPurchaseTrend}
+              note="Nombre d’achats enregistrés dans chaque période affichée."
+            />
             {dashboardAmountTrends.length
               ? dashboardAmountTrends.map(series => <TrendBarChart
                 key={series.currency}
@@ -2769,11 +2852,15 @@ export default function App() {
               />)
               : <section className="dashboard-chart"><h3>Montants d’achats validés</h3><p className="chart-empty">Aucun achat validé avec un montant enregistré; aucun montant n’est estimé à partir des quantités.</p></section>}
             {canReadActivities && <>
-              <HorizontalBarChart title="Activités par administrateur" data={dashboardActivityByStaff} />
+              <HorizontalBarChart
+                title="Activités par administrateur"
+                data={dashboardActivityByStaff}
+                note="Les agents au-delà des sept premiers sont regroupés sous « Autres »."
+              />
               <TrendBarChart
                 title="Évolution des activités"
                 data={dashboardActivityTrend}
-                note={dashboardActivityBusy ? 'Actualisation des activités…' : `${dashboardActivities.length.toLocaleString('fr-FR')} activités chargées pour la période choisie.`}
+                note={dashboardActivityBusy ? 'Actualisation des activités…' : `${dashboardActivityTrend.reduce((sum, item) => sum + item.value, 0).toLocaleString('fr-FR')} activités dans les périodes affichées.`}
               />
             </>}
           </div>
@@ -2792,21 +2879,26 @@ export default function App() {
         <DashboardStatSection
           title="Suivi administratif des dossiers PME"
           cards={dossierDashboardCards}
-          note={`Répartition : ${DOSSIER_STATUSES.reduce((sum, status) => sum + count(row => row.dossierStatus === status), 0)} / ${rows.length}. La complétude du dossier n’accorde jamais automatiquement une autorisation REGEDEK.`}
+          note={`Total : ${dossierTrackingCounts.total} = ${dossierTrackingCounts.complete} dossiers complets + ${dossierTrackingCounts.incomplete} dossiers incomplets. Un dossier complet exige un statut complet, des pièces obligatoires avec fichier et la trace de validation; cela ne vaut pas autorisation REGEDEK.`}
           chart={<div className="dashboard-chart-stack">
-            <HorizontalBarChart title="Répartition par statut du dossier" data={dossierDashboardCards.slice(1).map(card => ({ label: card.label, value: card.value }))} />
-            <TrendBarChart title="Évolution des enregistrements PME" data={dashboardPmeTrend} />
+            <HorizontalBarChart title="Répartition des dossiers" data={dossierDashboardCards.slice(1).map(card => ({ label: card.label, value: card.value }))} />
+            <TrendBarChart
+              title="Évolution des enregistrements PME"
+              data={dashboardPmeTrend}
+              note="Cette série inclut les PME actives et archivées; les répartitions de statut portent sur le registre actif."
+            />
           </div>}
         />
         <DashboardStatSection
           title="Documents administratifs"
           cards={documentDashboardCards}
-          chart={<HorizontalBarChart title="Répartition des documents" data={documentDashboardCards.map(card => ({ label: card.label, value: card.value }))} />}
+          note={`Les indicateurs couvrent les documents des PME actives et peuvent se chevaucher. La répartition par état totalise ${documentStatusDashboardCards.reduce((sum, card) => sum + card.value, 0)} / ${activePmeDocuments.length} documents.`}
+          chart={<HorizontalBarChart title="Documents par état" data={documentStatusDashboardCards} />}
         />
         <DashboardStatSection
           title="Situation réglementaire REGEDEK"
           cards={authorizationDashboardCards}
-          note={`Répartition : ${AUTH_STATUSES.reduce((sum, status) => sum + count(row => authTag(row.authorizationStatus, row.authorizationExpiryDate).label === AUTH_LABELS[status]), 0)} / ${rows.length}. L’autorisation n’est attribuée qu’après une décision enregistrée par un utilisateur habilité.`}
+          note={`Répartition des statuts affichés : ${authorizationDashboardCards.reduce((sum, card) => sum + card.value, 0)} PME. Les statuts inconnus restent dans « Statut réglementaire à vérifier ».`}
           chart={<HorizontalBarChart title="PME par décision réglementaire" data={authorizationDashboardCards.map(card => ({ label: card.label, value: card.value }))} />}
         />
         <DashboardStatSection
@@ -2829,18 +2921,26 @@ export default function App() {
           title="Achats"
           cards={purchaseDashboardCards}
           chart={<div className="dashboard-chart-stack">
-            <TrendBarChart title="Évolution du nombre d’achats" data={dashboardPurchaseTrend} />
+            <TrendBarChart
+              title="Évolution du nombre d’achats"
+              data={dashboardPurchaseTrend}
+              note="Nombre d’achats enregistrés dans chaque période affichée."
+            />
             {dashboardAmountTrends.length
-              ? dashboardAmountTrends.map(series => <TrendBarChart key={series.currency} title={`Évolution des montants — ${series.currency}`} data={series.data} format={value => value.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} note="Les équivalents utilisent le taux enregistré pour chaque achat; les achats historiques sans taux ne sont pas convertis." />)
+              ? dashboardAmountTrends.map(series => <TrendBarChart key={series.currency} title={`Évolution des montants — ${series.currency}`} data={series.data} format={value => value.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} note="Montants des achats validés uniquement; les équivalents utilisent le taux enregistré pour chaque achat et les historiques sans taux ne sont pas convertis." />)
               : <section className="dashboard-chart"><h3>Montants d’achats validés</h3><p className="chart-empty">Aucun achat validé avec un montant enregistré; aucun montant n’est estimé à partir des quantités.</p></section>}
           </div>}
         />
         {canReadActivities && <DashboardStatSection
           title="Activités des administrateurs"
           cards={activityDashboardCards}
-          note={dashboardActivityBusy ? 'Actualisation des activités…' : `${dashboardActivities.length.toLocaleString('fr-FR')} activités chargées pour la période choisie.`}
+          note={dashboardActivityBusy ? 'Actualisation des activités…' : `${dashboardActivityTrend.reduce((sum, item) => sum + item.value, 0).toLocaleString('fr-FR')} activités dans les périodes affichées.`}
           chart={<div className="dashboard-chart-stack">
-            <HorizontalBarChart title="Activités par administrateur" data={dashboardActivityByStaff} />
+            <HorizontalBarChart
+              title="Activités par administrateur"
+              data={dashboardActivityByStaff}
+              note="Les agents au-delà des sept premiers sont regroupés sous « Autres »."
+            />
             <TrendBarChart title="Évolution des activités" data={dashboardActivityTrend} />
           </div>}
         />}
@@ -2863,13 +2963,21 @@ export default function App() {
 
       {activeTab === 'pme' && <>
         {fDashboardDossierCategory && <div className="dashboard-filter-notice" role="status">
-          <span>Filtre du tableau de bord : <strong>{DOSSIER_DASHBOARD_CATEGORIES[fDashboardDossierCategory]}</strong></span>
+          <span>Filtre du tableau de bord : <strong>{DOSSIER_DASHBOARD_CATEGORIES[fDashboardDossierCategory]
+            || (fDashboardDossierCategory === 'notSubmitted' ? 'Dossiers non soumis' : 'Statut de dossier à vérifier')}</strong></span>
           <button className="btn sec" onClick={() => setFDashboardDossierCategory('')}>Effacer le filtre</button>
         </div>}
         {fAuthorizationStatus && <div className="dashboard-filter-notice" role="status">
           <span>
-            Résultats Supabase — <strong>{AUTH_LABELS[fAuthorizationStatus]}</strong>:
-            {' '}{authorizationFilterLoading ? 'chargement…' : `${authorizationFilterCount.toLocaleString('fr-FR')} PME`}
+            {fAuthorizationStatus === UNCLASSIFIED_AUTHORIZATION_STATUS ? 'Registre actif — ' : 'Résultats Supabase — '}
+            <strong>{fAuthorizationStatus === UNCLASSIFIED_AUTHORIZATION_STATUS
+              ? 'Statut réglementaire à vérifier'
+              : AUTH_LABELS[fAuthorizationStatus]}</strong>:
+            {' '}{authorizationFilterLoading
+              ? 'chargement…'
+              : `${(fAuthorizationStatus === UNCLASSIFIED_AUTHORIZATION_STATUS
+                ? rows.filter(row => getDashboardAuthorizationStatus(row, moratoriumToday) === UNCLASSIFIED_AUTHORIZATION_STATUS).length
+                : authorizationFilterCount).toLocaleString('fr-FR')} PME`}
           </span>
           <button className="btn sec" onClick={() => selectAuthorizationStatus('')}>Voir toutes les PME</button>
         </div>}
@@ -2897,10 +3005,12 @@ export default function App() {
           <select aria-label="Statut du dossier PME" value={fDossierStatus} onChange={e => { setFDashboardDossierCategory(''); setFDossierStatus(e.target.value) }}>
             <option value="">Statut du dossier PME</option>
             {DOSSIER_STATUSES.map(s => <option key={s} value={s}>{DOSSIER_LABELS[s]}</option>)}
+            <option value={UNCLASSIFIED_DOSSIER_STATUS}>Statut de dossier à vérifier</option>
           </select>
           <select aria-label="Statut de l'autorisation administrative" value={fAuthorizationStatus} onChange={e => selectAuthorizationStatus(e.target.value)}>
             <option value="">Statut de l’autorisation administrative</option>
             {AUTH_STATUSES.map(s => <option key={s} value={s}>{AUTH_LABELS[s]}</option>)}
+            <option value={UNCLASSIFIED_AUTHORIZATION_STATUS}>Statut réglementaire à vérifier</option>
           </select>
           <select value={fStatMin} onChange={e => setFStatMin(e.target.value)}>
             <option value="">Statut ministériel</option>
@@ -2956,7 +3066,7 @@ export default function App() {
         canManageAttachments={canManageInspectionAttachments}
         canRemoveAttachments={canRemoveInspectionAttachments}
         currentUserId={session.user.id}
-        currentUserName={session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email || ''}
+        currentUserName={getInspectionAgentName({ email: session.user.email, display_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name })}
         onTransitionAuthorization={transitionAuthorization}
         onSave={saveInspectionAppointment}
         onSaveReport={saveInspection}
@@ -3152,7 +3262,11 @@ export default function App() {
         <h2 className="subhead">Historique des décisions d'autorisation</h2>
         {authorizationEvents.length ? <ul className="history-list">{authorizationEvents.map(h => <li key={h.id}><strong>{AUTH_LABELS[h.old_status] || '—'} → {AUTH_LABELS[h.new_status] || h.new_status}</strong> · {h.action || 'Transition'} · {new Date(h.created_at).toLocaleString('fr-FR')} · utilisateur {h.actor_id || 'système'} · {h.reason || '—'} · référence {h.authorization_reference || '—'}{h.inspection_report_id ? ` · rapport d’inspection ${h.inspection_report_id}` : ''}</li>)}</ul> : <p>Aucune décision enregistrée.</p>}
         <h2 className="subhead">Rapports d'inspection</h2>
-        {canCreateInspection && (role === 'inspecteur' || r.authorizationStatus === 'EN_ATTENTE_INSPECTION') && <InspectionForm onSave={report => saveInspection(r.id, report)} />}
+        {canCreateInspection && (role === 'inspecteur' || r.authorizationStatus === 'EN_ATTENTE_INSPECTION') && <InspectionForm
+          key={r.id}
+          initialInspectorName={getInspectionAgentName({ email: session.user.email, display_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name })}
+          onSave={report => saveInspection(r.id, report)}
+        />}
         {pmeInspections.length ? <ul className="history-list">{pmeInspections.map(report => <li key={report.id}>
           <strong>{({ CONFORME: 'Conforme', CONFORME_AVEC_OBSERVATIONS: 'Conforme avec observations', NON_CONFORME: 'Non conforme', REINSPECTION_REQUISE: 'Inspection à reprogrammer' })[report.result]}</strong>
           {' · '}{fmt(report.date)} · visite {report.visitedAt ? new Date(report.visitedAt).toLocaleString('fr-FR') : 'heure non renseignée'} · inspecteur {report.inspectorName || report.inspectorId || '—'} · {report.observations}
@@ -3567,7 +3681,7 @@ function InspectorWorkspace({
         canRejectInspectionSchedules={canRejectInspectionSchedules}
         canRescheduleInspectionSchedules={canRescheduleInspectionSchedules}
         currentUserId={session.user.id}
-        currentUserName={session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email || ''}
+        currentUserName={getInspectionAgentName({ email: session.user.email, display_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name })}
         canManageAttachments={canManageAttachments}
         canRemoveAttachments={canRemoveAttachments}
         onSave={onSaveAppointment}
@@ -3984,10 +4098,10 @@ function AuthorizationEditor({ pme, onSave }) {
   </form>
 }
 
-function InspectionForm({ onSave, onBusyChange = () => {}, appointmentId = null }) {
+function InspectionForm({ onSave, onBusyChange = () => {}, appointmentId = null, initialInspectorName = '' }) {
   const [result, setResult] = useState('CONFORME')
   const [observations, setObservations] = useState('')
-  const [inspectorName, setInspectorName] = useState('')
+  const [inspectorName, setInspectorName] = useState(() => INSPECTION_AGENT_NAMES.includes(initialInspectorName) ? initialInspectorName : '')
   const [visitedAt, setVisitedAt] = useState(() => localDateTimeInput())
   const [gps, setGps] = useState(null)
   const [gpsStatus, setGpsStatus] = useState('unavailable')
@@ -4034,7 +4148,10 @@ function InspectionForm({ onSave, onBusyChange = () => {}, appointmentId = null 
       <div><label>Résultat</label><select value={result} onChange={e => setResult(e.target.value)}><option value="CONFORME">Conforme</option><option value="CONFORME_AVEC_OBSERVATIONS">Conforme avec observations</option><option value="NON_CONFORME">Non conforme</option><option value="REINSPECTION_REQUISE">Inspection à reprogrammer</option></select></div>
       <div><label>Date et heure de la visite</label><input type="datetime-local" value={visitedAt} onChange={e => setVisitedAt(e.target.value)} required /></div>
       <div className="full inspection-gps-control"><label>Coordonnées GPS</label><span>{gps ? `${gps.latitude.toFixed(6)}, ${gps.longitude.toFixed(6)}` : gpsStatus === 'denied' ? 'Autorisation refusée' : 'Position indisponible'}</span><button type="button" className="btn sec" onClick={captureGps}>Utiliser ma position réelle</button></div>
-      <div className="full"><label>Agents ayant participé à l’inspection</label><input value={inspectorName} onChange={e => setInspectorName(e.target.value)} required /></div>
+      <div className="full"><label>Agent inspecteur ayant participé à l’inspection</label><select value={inspectorName} onChange={e => setInspectorName(e.target.value)} required>
+        <option value="">Sélectionner un inspecteur</option>
+        {INSPECTION_AGENT_NAMES.map(name => <option key={name} value={name}>{name}</option>)}
+      </select></div>
       <div className="full"><label>Compte rendu de l’inspection</label><textarea rows="3" value={observations} onChange={e => setObservations(e.target.value)} required /></div>
       <div className="full"><label>Non-conformités constatées</label><textarea rows="2" value={nonConformities} onChange={e => setNonConformities(e.target.value)} /></div>
       <div className="full"><label>Recommandations</label><textarea rows="2" value={recommendations} onChange={e => setRecommendations(e.target.value)} /></div>
@@ -4096,9 +4213,8 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
     && !visibleSchedulablePmes.some(pme => String(pme.id) === String(selectedSchedulablePme.id))
     ? [selectedSchedulablePme, ...visibleSchedulablePmes]
     : visibleSchedulablePmes
-  const assignableAgents = canAssignInspectionAppointments && canManageAssignedAppointments
-    ? agents.filter(agent => agent.role === 'inspecteur')
-    : agents
+  const assignableAgents = agents.filter(agent => agent.role === 'inspecteur'
+    && INSPECTION_AGENT_NAMES.includes(getInspectionAgentName(agent)))
   const appointmentById = new Map(appointments.map(item => [String(item.id), item]))
   const orderedReports = [...reports].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || Number(a.id) - Number(b.id))
   const reportByAppointment = new Map(orderedReports
@@ -4191,9 +4307,7 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
   const orderedAppointments = [...upcomingAppointments, ...historicalAppointments]
   const communeOptions = [...new Set(pmes.flatMap(pme => String(pme.communes || '').split(/[,;·]/).map(value => value.trim()).filter(Boolean)))]
     .sort((a, b) => a.localeCompare(b, 'fr'))
-  const inspectorOptions = [...new Map(appointments.map(item => [String(item.inspectorId || ''), item.inspectorName || item.inspectorId || 'Non renseigné'])).entries()]
-    .filter(([id]) => id)
-    .sort((a, b) => a[1].localeCompare(b[1], 'fr'))
+  const inspectorOptions = INSPECTION_AGENT_NAMES.map(name => [name, name])
   const monthStart = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1)
   const weekStart = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), calendarMonth.getDate() - ((calendarMonth.getDay() + 6) % 7))
   const calendarStart = calendarScale === 'MOIS'
@@ -4305,19 +4419,15 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
         <div><label>Lieu de l’inspection</label><input value={form.location} onChange={event => setForm(current => ({ ...current, location: event.target.value }))} required /></div>
         {canManageAssignedAppointments && !canAssignInspectionAppointments
           ? <div><label>Inspecteur désigné</label><p>{currentUserName || 'Compte inspecteur connecté'}</p></div>
-          : <div><label>Compte inspecteur</label><select value={form.inspectorId || ''} onChange={event => {
+          : <div><label>Inspecteur affecté</label><select value={form.inspectorId || ''} onChange={event => {
             const inspector = assignableAgents.find(agent => agent.user_id === event.target.value)
             setForm(current => ({ ...current, inspectorId: event.target.value, inspectorName: getInspectionAgentName(inspector) || current.inspectorName }))
           }} required>
             <option value="">Sélectionner un inspecteur</option>
-            {assignableAgents.map(agent => {
-              const name = getInspectionAgentName(agent)
-              return <option key={agent.user_id} value={agent.user_id}>
-                {name}{agent.email && name !== agent.email ? ` · ${agent.email}` : ''} · {agent.role === 'inspecteur' ? 'Inspecteur' : agent.role === 'admin' ? 'Administrateur' : 'Agent'}
-              </option>
-            })}
+            {assignableAgents.map(agent => <option key={agent.user_id} value={agent.user_id}>
+              {getInspectionAgentName(agent)}
+            </option>)}
           </select></div>}
-        <div><label>Nom complet de l’inspecteur</label><input value={form.inspectorName} onChange={event => setForm(current => ({ ...current, inspectorName: event.target.value }))} required /></div>
         <div className="full"><label>Observations ou instructions</label><textarea rows="3" value={form.instructions} onChange={event => setForm(current => ({ ...current, instructions: event.target.value }))} /></div>
         {form.id && canEditAssignedAppointments && <div className="full"><label>Motif de la modification *</label><textarea rows="2" value={form.modificationReason} onChange={event => setForm(current => ({ ...current, modificationReason: event.target.value }))} required /></div>}
       </div>
@@ -4510,6 +4620,7 @@ function InspectionPlanning({ appointments, pmes, agents = [], reports = [], his
         <p>Le rendez-vous ne sera marqué « Effectuée » qu’après l’enregistrement du compte rendu.</p>
         <InspectionForm
           appointmentId={reportTarget.id}
+          initialInspectorName={getInspectionAgentName({ display_name: reportTarget.inspectorName })}
           onBusyChange={setReportBusy}
           onSave={async reportData => {
             const saved = await onSaveReport(reportTarget.pmeId, reportData)
